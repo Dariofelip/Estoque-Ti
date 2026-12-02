@@ -1,0 +1,302 @@
+-- ============================================================================
+-- CONTROLE DE ESTOQUE E CESSÃO DE EQUIPAMENTOS DE TI - SETUP SUPABASE (SQL)
+-- Execute este script completo no SQL Editor do painel do Supabase.
+-- ============================================================================
+
+CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+
+-- ============================================================================
+-- 1. TABELAS
+-- ============================================================================
+
+-- Tabela de técnicos/usuários da TI autorizados a operar o sistema
+CREATE TABLE IF NOT EXISTS public.usuarios_autorizados (
+  email text PRIMARY KEY,
+  nome text,
+  criado_em timestamptz NOT NULL DEFAULT now()
+);
+
+-- Como cadastrar o primeiro e-mail autorizado (substitua pelo seu Gmail real e descomente):
+INSERT INTO usuarios_autorizados (email, nome) VALUES ('darofelipebarross@gmail.com', 'Dario TI');
+
+-- Tabela de equipamentos e insumos em estoque
+CREATE TABLE IF NOT EXISTS public.itens (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  nome text UNIQUE NOT NULL,
+  quantidade int4 NOT NULL DEFAULT 0 CHECK (quantidade >= 0),
+  estoque_minimo int4 NOT NULL DEFAULT 2 CHECK (estoque_minimo >= 0),
+  atualizado_em timestamptz NOT NULL DEFAULT now()
+);
+
+-- Tabela de histórico de entradas e saídas (cessões)
+CREATE TABLE IF NOT EXISTS public.movimentacoes (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  tipo text NOT NULL CHECK (tipo IN ('ENTRADA', 'SAIDA')),
+  item_id uuid REFERENCES public.itens(id) ON DELETE SET NULL,
+  item_nome text NOT NULL,
+  quantidade int4 NOT NULL CHECK (quantidade > 0),
+  secretaria text,
+  recebedor text,
+  usuario_ti text,
+  observacao text,
+  criado_em timestamptz NOT NULL DEFAULT now()
+);
+
+-- Índices úteis para consultas rápidas no celular
+CREATE INDEX IF NOT EXISTS idx_itens_nome ON public.itens (nome);
+CREATE INDEX IF NOT EXISTS idx_movimentacoes_criado_em ON public.movimentacoes (criado_em DESC);
+CREATE INDEX IF NOT EXISTS idx_movimentacoes_tipo ON public.movimentacoes (tipo);
+
+-- ============================================================================
+-- 2. SEGURANÇA: ROW LEVEL SECURITY (RLS) E FUNÇÃO AUXILIAR ANTI-RECURSÃO
+-- ============================================================================
+
+-- Função SECURITY DEFINER para verificar se o e-mail do JWT (auth.jwt() ->> 'email')
+-- consta em usuarios_autorizados sem gerar recursão infinita na política da própria tabela.
+CREATE OR REPLACE FUNCTION public.usuario_ti_autorizado()
+RETURNS boolean
+LANGUAGE sql
+SECURITY DEFINER
+STABLE
+SET search_path = public
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.usuarios_autorizados ua
+    WHERE lower(trim(ua.email)) = lower(trim(coalesce(auth.jwt() ->> 'email', '')))
+  );
+$$;
+
+REVOKE ALL ON FUNCTION public.usuario_ti_autorizado() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.usuario_ti_autorizado() TO authenticated, anon;
+
+-- Ativar RLS em todas as tabelas
+ALTER TABLE public.usuarios_autorizados ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.itens ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.movimentacoes ENABLE ROW LEVEL SECURITY;
+
+-- Remover políticas antigas caso o script seja reexecutado
+DROP POLICY IF EXISTS "Acesso completo apenas para TI autorizada - usuarios" ON public.usuarios_autorizados;
+DROP POLICY IF EXISTS "Acesso completo apenas para TI autorizada - itens" ON public.itens;
+DROP POLICY IF EXISTS "Acesso completo apenas para TI autorizada - movimentacoes" ON public.movimentacoes;
+
+-- Políticas de leitura e escrita exigindo que auth.jwt() ->> 'email' exista em usuarios_autorizados
+CREATE POLICY "Acesso completo apenas para TI autorizada - usuarios"
+  ON public.usuarios_autorizados
+  FOR ALL
+  TO authenticated
+  USING (public.usuario_ti_autorizado())
+  WITH CHECK (public.usuario_ti_autorizado());
+
+CREATE POLICY "Acesso completo apenas para TI autorizada - itens"
+  ON public.itens
+  FOR ALL
+  TO authenticated
+  USING (public.usuario_ti_autorizado())
+  WITH CHECK (public.usuario_ti_autorizado());
+
+CREATE POLICY "Acesso completo apenas para TI autorizada - movimentacoes"
+  ON public.movimentacoes
+  FOR ALL
+  TO authenticated
+  USING (public.usuario_ti_autorizado())
+  WITH CHECK (public.usuario_ti_autorizado());
+
+-- ============================================================================
+-- 3. FUNÇÕES RPC TRANSACIONAIS
+-- ============================================================================
+
+-- 3.1 Registrar Saída / Cessão de Equipamento (com trava de linha FOR UPDATE)
+CREATE OR REPLACE FUNCTION public.registrar_saida(
+  p_item_id uuid,
+  p_quantidade int,
+  p_secretaria text,
+  p_recebedor text,
+  p_usuario_ti text,
+  p_observacao text DEFAULT NULL
+)
+RETURNS bigint
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+DECLARE
+  v_item_nome text;
+  v_saldo_atual int4;
+  v_protocolo_id bigint;
+  v_usuario_ti_final text;
+BEGIN
+  IF NOT public.usuario_ti_autorizado() THEN
+    RAISE EXCEPTION 'Acesso negado: usuário não autorizado na equipe de TI.';
+  END IF;
+
+  IF p_item_id IS NULL THEN
+    RAISE EXCEPTION 'Selecione um equipamento válido.';
+  END IF;
+
+  IF p_quantidade IS NULL OR p_quantidade <= 0 THEN
+    RAISE EXCEPTION 'A quantidade de saída deve ser maior que zero.';
+  END IF;
+
+  IF coalesce(trim(p_secretaria), '') = '' THEN
+    RAISE EXCEPTION 'Informe a Secretaria ou Setor de destino.';
+  END IF;
+
+  IF coalesce(trim(p_recebedor), '') = '' THEN
+    RAISE EXCEPTION 'Informe o nome do servidor/recebedor.';
+  END IF;
+
+  -- Trava a linha do item para evitar concorrência entre múltiplos técnicos
+  SELECT nome, quantidade
+    INTO v_item_nome, v_saldo_atual
+    FROM public.itens
+   WHERE id = p_item_id
+     FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Equipamento não encontrado no estoque.';
+  END IF;
+
+  IF v_saldo_atual < p_quantidade THEN
+    RAISE EXCEPTION 'Saldo insuficiente para "%". Disponível: %, Solicitado: %.',
+      v_item_nome, v_saldo_atual, p_quantidade;
+  END IF;
+
+  -- Subtrai do estoque
+  UPDATE public.itens
+     SET quantidade = quantidade - p_quantidade,
+         atualizado_em = now()
+   WHERE id = p_item_id;
+
+  v_usuario_ti_final := coalesce(nullif(trim(p_usuario_ti), ''), auth.jwt() ->> 'email');
+
+  -- Registra a movimentação e retorna o número de protocolo (id)
+  INSERT INTO public.movimentacoes (
+    tipo,
+    item_id,
+    item_nome,
+    quantidade,
+    secretaria,
+    recebedor,
+    usuario_ti,
+    observacao,
+    criado_em
+  )
+  VALUES (
+    'SAIDA',
+    p_item_id,
+    v_item_nome,
+    p_quantidade,
+    trim(p_secretaria),
+    trim(p_recebedor),
+    v_usuario_ti_final,
+    nullif(trim(coalesce(p_observacao, '')), ''),
+    now()
+  )
+  RETURNING id INTO v_protocolo_id;
+
+  RETURN v_protocolo_id;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.registrar_saida(uuid, int, text, text, text, text) TO authenticated;
+
+-- 3.2 Registrar Entrada / Novo Item (Upsert somando saldo + registro no histórico)
+CREATE OR REPLACE FUNCTION public.registrar_entrada(
+  p_nome text,
+  p_quantidade int,
+  p_estoque_minimo int DEFAULT 2
+)
+RETURNS bigint
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+DECLARE
+  v_nome_limpo text;
+  v_estoque_min int4;
+  v_item_id uuid;
+  v_item_nome_final text;
+  v_usuario_ti text;
+  v_movimentacao_id bigint;
+BEGIN
+  IF NOT public.usuario_ti_autorizado() THEN
+    RAISE EXCEPTION 'Acesso negado: usuário não autorizado na equipe de TI.';
+  END IF;
+
+  v_nome_limpo := trim(coalesce(p_nome, ''));
+  IF v_nome_limpo = '' THEN
+    RAISE EXCEPTION 'Informe o nome do equipamento ou item.';
+  END IF;
+
+  IF p_quantidade IS NULL OR p_quantidade <= 0 THEN
+    RAISE EXCEPTION 'A quantidade de entrada deve ser maior que zero.';
+  END IF;
+
+  v_estoque_min := greatest(coalesce(p_estoque_minimo, 2), 0);
+
+  -- Identifica o técnico da TI autenticado para constar também no histórico de entradas
+  SELECT CASE
+           WHEN coalesce(trim(ua.nome), '') <> '' THEN trim(ua.nome) || ' (' || ua.email || ')'
+           ELSE ua.email
+         END
+    INTO v_usuario_ti
+    FROM public.usuarios_autorizados ua
+   WHERE lower(trim(ua.email)) = lower(trim(coalesce(auth.jwt() ->> 'email', '')))
+   LIMIT 1;
+
+  v_usuario_ti := coalesce(v_usuario_ti, auth.jwt() ->> 'email');
+
+  -- Verifica se já existe item com mesmo nome (case-insensitive) para evitar duplicidade por maiúsculas/minúsculas
+  SELECT id, nome
+    INTO v_item_id, v_item_nome_final
+    FROM public.itens
+   WHERE lower(trim(nome)) = lower(v_nome_limpo)
+     FOR UPDATE;
+
+  IF FOUND THEN
+    UPDATE public.itens
+       SET quantidade = quantidade + p_quantidade,
+           estoque_minimo = v_estoque_min,
+           atualizado_em = now()
+     WHERE id = v_item_id;
+  ELSE
+    -- Upsert padrão pelo constraint UNIQUE(nome)
+    INSERT INTO public.itens (nome, quantidade, estoque_minimo, atualizado_em)
+    VALUES (v_nome_limpo, p_quantidade, v_estoque_min, now())
+    ON CONFLICT (nome) DO UPDATE
+      SET quantidade = public.itens.quantidade + EXCLUDED.quantidade,
+          estoque_minimo = EXCLUDED.estoque_minimo,
+          atualizado_em = now()
+    RETURNING id, nome INTO v_item_id, v_item_nome_final;
+  END IF;
+
+  INSERT INTO public.movimentacoes (
+    tipo,
+    item_id,
+    item_nome,
+    quantidade,
+    secretaria,
+    recebedor,
+    usuario_ti,
+    observacao,
+    criado_em
+  )
+  VALUES (
+    'ENTRADA',
+    v_item_id,
+    v_item_nome_final,
+    p_quantidade,
+    'Almoxarifado TI',
+    NULL,
+    v_usuario_ti,
+    'Entrada / reposição de estoque',
+    now()
+  )
+  RETURNING id INTO v_movimentacao_id;
+
+  RETURN v_movimentacao_id;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.registrar_entrada(text, int, int) TO authenticated;
