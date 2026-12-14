@@ -15,7 +15,7 @@ export interface ItemEstoque {
   atualizado_em: string;
 }
 
-export type TipoMovimentacao = 'ENTRADA' | 'SAIDA';
+export type TipoMovimentacao = 'ENTRADA' | 'SAIDA' | 'EDICAO' | 'EXCLUSAO';
 
 export interface Movimentacao {
   id: number;

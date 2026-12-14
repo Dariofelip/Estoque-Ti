@@ -36,19 +36,40 @@ CREATE TABLE IF NOT EXISTS public.itens (
   atualizado_em timestamptz NOT NULL DEFAULT now()
 );
 
--- Tabela de histórico de entradas e saídas (cessões)
+-- Tabela de histórico de entradas, saídas (cessões), edições e exclusões
 CREATE TABLE IF NOT EXISTS public.movimentacoes (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  tipo text NOT NULL CHECK (tipo IN ('ENTRADA', 'SAIDA')),
+  tipo text NOT NULL,
   item_id uuid REFERENCES public.itens(id) ON DELETE SET NULL,
   item_nome text NOT NULL,
-  quantidade int4 NOT NULL CHECK (quantidade > 0),
+  quantidade int4 NOT NULL,
   secretaria text,
   recebedor text,
   usuario_ti text,
   observacao text,
-  criado_em timestamptz NOT NULL DEFAULT now()
+  criado_em timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT movimentacoes_tipo_check
+    CHECK (tipo IN ('ENTRADA', 'SAIDA', 'EDICAO', 'EXCLUSAO')),
+  CONSTRAINT movimentacoes_quantidade_check
+    CHECK (
+      (tipo IN ('ENTRADA', 'SAIDA') AND quantidade > 0)
+      OR (tipo IN ('EDICAO', 'EXCLUSAO') AND quantidade >= 0)
+    )
 );
+
+-- Atualiza constraints de tipo e quantidade caso a tabela tenha sido criada por versão anterior
+ALTER TABLE public.movimentacoes
+  DROP CONSTRAINT IF EXISTS movimentacoes_tipo_check,
+  DROP CONSTRAINT IF EXISTS movimentacoes_quantidade_check;
+
+ALTER TABLE public.movimentacoes
+  ADD CONSTRAINT movimentacoes_tipo_check
+    CHECK (tipo IN ('ENTRADA', 'SAIDA', 'EDICAO', 'EXCLUSAO')),
+  ADD CONSTRAINT movimentacoes_quantidade_check
+    CHECK (
+      (tipo IN ('ENTRADA', 'SAIDA') AND quantidade > 0)
+      OR (tipo IN ('EDICAO', 'EXCLUSAO') AND quantidade >= 0)
+    );
 
 -- Garante a coluna usuario_ti caso a tabela tenha sido criada por versão anterior
 ALTER TABLE public.movimentacoes ADD COLUMN IF NOT EXISTS usuario_ti text;
@@ -415,3 +436,224 @@ $$;
 
 REVOKE ALL ON FUNCTION public.registrar_entrada(text, int, int) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.registrar_entrada(text, int, int) TO authenticated;
+
+-- 3.3 Editar Item do Estoque (registra o antes/depois automaticamente em movimentacoes)
+CREATE OR REPLACE FUNCTION public.editar_item(
+  p_item_id uuid,
+  p_nome text,
+  p_quantidade int,
+  p_estoque_minimo int,
+  p_motivo text DEFAULT NULL
+)
+RETURNS bigint
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = ''
+AS $$
+DECLARE
+  v_nome_limpo text;
+  v_qtd_nova int4;
+  v_min_novo int4;
+  v_nome_antigo text;
+  v_qtd_antiga int4;
+  v_min_antigo int4;
+  v_usuario_ti text;
+  v_partes text[] := ARRAY[]::text[];
+  v_detalhes text;
+  v_movimentacao_id bigint;
+BEGIN
+  IF NOT private.usuario_ti_autorizado() THEN
+    RAISE EXCEPTION 'Acesso negado: usuário não autorizado na equipe de TI.';
+  END IF;
+
+  IF p_item_id IS NULL THEN
+    RAISE EXCEPTION 'Item inválido para edição.';
+  END IF;
+
+  v_nome_limpo := trim(coalesce(p_nome, ''));
+  IF v_nome_limpo = '' THEN
+    RAISE EXCEPTION 'Informe o nome do equipamento ou material.';
+  END IF;
+
+  IF p_quantidade IS NULL OR p_quantidade < 0 THEN
+    RAISE EXCEPTION 'O saldo em estoque não pode ser negativo.';
+  END IF;
+
+  v_qtd_nova := p_quantidade;
+  v_min_novo := greatest(coalesce(p_estoque_minimo, 0), 0);
+
+  SELECT nome, quantidade, estoque_minimo
+    INTO v_nome_antigo, v_qtd_antiga, v_min_antigo
+    FROM public.itens
+   WHERE id = p_item_id
+     FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Equipamento não encontrado no estoque.';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+      FROM public.itens
+     WHERE id <> p_item_id
+       AND lower(trim(nome)) = lower(v_nome_limpo)
+  ) THEN
+    RAISE EXCEPTION 'Já existe outro equipamento cadastrado com o nome "%".', v_nome_limpo;
+  END IF;
+
+  IF v_nome_antigo = v_nome_limpo
+     AND v_qtd_antiga = v_qtd_nova
+     AND v_min_antigo = v_min_novo THEN
+    RAISE EXCEPTION 'Nenhuma alteração foi feita nos dados do item.';
+  END IF;
+
+  IF v_nome_antigo <> v_nome_limpo THEN
+    v_partes := array_append(v_partes, format('Nome: "%s" → "%s"', v_nome_antigo, v_nome_limpo));
+  END IF;
+
+  IF v_qtd_antiga <> v_qtd_nova THEN
+    v_partes := array_append(v_partes, format('Saldo: %s → %s un.', v_qtd_antiga, v_qtd_nova));
+  END IF;
+
+  IF v_min_antigo <> v_min_novo THEN
+    v_partes := array_append(v_partes, format('Mínimo: %s → %s un.', v_min_antigo, v_min_novo));
+  END IF;
+
+  v_detalhes := array_to_string(v_partes, ' | ');
+  IF nullif(trim(coalesce(p_motivo, '')), '') IS NOT NULL THEN
+    v_detalhes := v_detalhes || ' — Obs: ' || trim(p_motivo);
+  END IF;
+
+  UPDATE public.itens
+     SET nome = v_nome_limpo,
+         quantidade = v_qtd_nova,
+         estoque_minimo = v_min_novo,
+         atualizado_em = now()
+   WHERE id = p_item_id;
+
+  SELECT CASE
+           WHEN coalesce(trim(ua.nome), '') <> '' THEN trim(ua.nome) || ' (' || ua.email || ')'
+           ELSE ua.email
+         END
+    INTO v_usuario_ti
+    FROM public.usuarios_autorizados ua
+   WHERE lower(trim(ua.email)) = lower(trim(coalesce(auth.jwt() ->> 'email', '')))
+   LIMIT 1;
+
+  v_usuario_ti := coalesce(v_usuario_ti, auth.jwt() ->> 'email');
+
+  INSERT INTO public.movimentacoes (
+    tipo,
+    item_id,
+    item_nome,
+    quantidade,
+    secretaria,
+    recebedor,
+    usuario_ti,
+    observacao,
+    criado_em
+  )
+  VALUES (
+    'EDICAO',
+    p_item_id,
+    v_nome_limpo,
+    v_qtd_nova,
+    'Almoxarifado TI',
+    NULL,
+    v_usuario_ti,
+    v_detalhes,
+    now()
+  )
+  RETURNING id INTO v_movimentacao_id;
+
+  RETURN v_movimentacao_id;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.editar_item(uuid, text, int, int, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.editar_item(uuid, text, int, int, text) TO authenticated;
+
+-- 3.4 Excluir Item do Estoque (preserva histórico anterior e registra a exclusão)
+CREATE OR REPLACE FUNCTION public.excluir_item(
+  p_item_id uuid,
+  p_motivo text DEFAULT NULL
+)
+RETURNS bigint
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = ''
+AS $$
+DECLARE
+  v_nome text;
+  v_qtd int4;
+  v_usuario_ti text;
+  v_detalhes text;
+  v_movimentacao_id bigint;
+BEGIN
+  IF NOT private.usuario_ti_autorizado() THEN
+    RAISE EXCEPTION 'Acesso negado: usuário não autorizado na equipe de TI.';
+  END IF;
+
+  IF p_item_id IS NULL THEN
+    RAISE EXCEPTION 'Item inválido para exclusão.';
+  END IF;
+
+  SELECT nome, quantidade
+    INTO v_nome, v_qtd
+    FROM public.itens
+   WHERE id = p_item_id
+     FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Equipamento não encontrado no estoque.';
+  END IF;
+
+  v_detalhes := format('Item excluído do catálogo (saldo no momento: %s un.)', v_qtd);
+  IF nullif(trim(coalesce(p_motivo, '')), '') IS NOT NULL THEN
+    v_detalhes := v_detalhes || ' — Motivo: ' || trim(p_motivo);
+  END IF;
+
+  SELECT CASE
+           WHEN coalesce(trim(ua.nome), '') <> '' THEN trim(ua.nome) || ' (' || ua.email || ')'
+           ELSE ua.email
+         END
+    INTO v_usuario_ti
+    FROM public.usuarios_autorizados ua
+   WHERE lower(trim(ua.email)) = lower(trim(coalesce(auth.jwt() ->> 'email', '')))
+   LIMIT 1;
+
+  v_usuario_ti := coalesce(v_usuario_ti, auth.jwt() ->> 'email');
+
+  DELETE FROM public.itens
+   WHERE id = p_item_id;
+
+  INSERT INTO public.movimentacoes (
+    tipo,
+    item_id,
+    item_nome,
+    quantidade,
+    secretaria,
+    recebedor,
+    usuario_ti,
+    observacao,
+    criado_em
+  )
+  VALUES (
+    'EXCLUSAO',
+    NULL,
+    v_nome,
+    v_qtd,
+    'Almoxarifado TI',
+    NULL,
+    v_usuario_ti,
+    v_detalhes,
+    now()
+  )
+  RETURNING id INTO v_movimentacao_id;
+
+  RETURN v_movimentacao_id;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.excluir_item(uuid, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.excluir_item(uuid, text) TO authenticated;

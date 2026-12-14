@@ -9,9 +9,13 @@ import {
   ArrowUpCircle,
   CheckCircle2,
   XCircle,
+  Pencil,
+  Trash2,
 } from 'lucide-react';
 import { ItemEstoque } from '@/types/estoque';
 import NovaEntradaModal from './NovaEntradaModal';
+import EditarItemModal from './EditarItemModal';
+import ExcluirItemModal from './ExcluirItemModal';
 
 interface EstoqueTabProps {
   itens: ItemEstoque[];
@@ -26,6 +30,8 @@ export default function EstoqueTab({
   const [apenasCriticos, setApenasCriticos] = useState(false);
   const [modalEntradaAberto, setModalEntradaAberto] = useState(false);
   const [itemParaRepor, setItemParaRepor] = useState<ItemEstoque | null>(null);
+  const [itemParaEditar, setItemParaEditar] = useState<ItemEstoque | null>(null);
+  const [itemParaExcluir, setItemParaExcluir] = useState<ItemEstoque | null>(null);
 
   const resumo = useMemo(() => {
     const totalTipos = itens.length;
@@ -173,7 +179,7 @@ export default function EstoqueTab({
             return (
               <div
                 key={item.id}
-                className={`rounded-2xl border p-4 md:p-5 shadow-sm transition flex items-center justify-between gap-3 ${
+                className={`rounded-2xl border p-4 md:p-5 shadow-sm transition flex flex-col justify-between gap-3 ${
                   esgotado
                     ? 'bg-red-50/90 border-red-300'
                     : estoqueBaixo
@@ -181,41 +187,41 @@ export default function EstoqueTab({
                     : 'bg-white border-slate-200 hover:border-slate-300'
                 }`}
               >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="text-sm md:text-base font-bold text-slate-900 break-words">
-                      {item.nome}
-                    </h3>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-sm md:text-base font-bold text-slate-900 break-words">
+                        {item.nome}
+                      </h3>
 
-                    {esgotado ? (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-red-600 text-white">
-                        <XCircle className="w-3 h-3" />
-                        Sem Estoque
-                      </span>
-                    ) : null}
+                      {esgotado ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-red-600 text-white">
+                          <XCircle className="w-3 h-3" />
+                          Sem Estoque
+                        </span>
+                      ) : null}
 
-                    {estoqueBaixo ? (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-amber-500 text-white">
-                        <AlertTriangle className="w-3 h-3" />
-                        Estoque Baixo
-                      </span>
-                    ) : null}
+                      {estoqueBaixo ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-amber-500 text-white">
+                          <AlertTriangle className="w-3 h-3" />
+                          Estoque Baixo
+                        </span>
+                      ) : null}
 
-                    {!esgotado && !estoqueBaixo ? (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                        <CheckCircle2 className="w-3 h-3" />
-                        Regular
-                      </span>
-                    ) : null}
+                      {!esgotado && !estoqueBaixo ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                          <CheckCircle2 className="w-3 h-3" />
+                          Regular
+                        </span>
+                      ) : null}
+                    </div>
+
+                    <p className="text-xs text-slate-500 mt-1">
+                      Mínimo ideal: <strong>{item.estoque_minimo}</strong> un.
+                    </p>
                   </div>
 
-                  <p className="text-xs text-slate-500 mt-1">
-                    Mínimo ideal: <strong>{item.estoque_minimo}</strong> un.
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-3 shrink-0">
-                  <div className="text-right">
+                  <div className="text-right shrink-0">
                     <span
                       className={`block text-2xl font-extrabold leading-none ${
                         esgotado
@@ -229,16 +235,49 @@ export default function EstoqueTab({
                     </span>
                     <span className="text-[10px] font-medium text-slate-500">unid.</span>
                   </div>
+                </div>
 
+                {/* Barra de Ações do Item: Repor, Editar e Excluir */}
+                <div
+                  className={`pt-3 border-t flex items-center justify-between gap-2 ${
+                    esgotado
+                      ? 'border-red-200/80'
+                      : estoqueBaixo
+                      ? 'border-amber-200/80'
+                      : 'border-slate-100'
+                  }`}
+                >
                   <button
                     type="button"
                     onClick={() => abrirModalReposicao(item)}
-                    title={`Repor ${item.nome}`}
-                    className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white hover:bg-emerald-50 hover:border-emerald-300 hover:text-emerald-800 active:scale-95 px-3 py-2 text-xs font-semibold text-slate-700 shadow-sm transition"
+                    title={`Repor saldo de ${item.nome}`}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-emerald-50 hover:border-emerald-300 hover:text-emerald-800 active:scale-95 px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-sm transition"
                   >
-                    <ArrowUpCircle className="w-4 h-4 text-emerald-600" />
+                    <ArrowUpCircle className="w-3.5 h-3.5 text-emerald-600" />
                     <span>Repor</span>
                   </button>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setItemParaEditar(item)}
+                      title={`Editar ${item.nome}`}
+                      className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white hover:bg-amber-50 hover:border-amber-300 hover:text-amber-800 active:scale-95 px-2.5 py-1.5 text-xs font-semibold text-slate-600 transition"
+                    >
+                      <Pencil className="w-3.5 h-3.5 text-amber-600" />
+                      <span>Editar</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setItemParaExcluir(item)}
+                      title={`Excluir ${item.nome}`}
+                      aria-label={`Excluir ${item.nome}`}
+                      className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white hover:bg-red-50 hover:border-red-300 text-slate-400 hover:text-red-600 active:scale-95 p-1.5 transition"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
               </div>
             );
@@ -262,6 +301,21 @@ export default function EstoqueTab({
         itemPreSelecionado={itemParaRepor}
         onClose={() => setModalEntradaAberto(false)}
         onEntradaRegistrada={onEstoqueAtualizado}
+      />
+
+      <EditarItemModal
+        aberto={itemParaEditar !== null}
+        item={itemParaEditar}
+        itensExistentes={itens}
+        onClose={() => setItemParaEditar(null)}
+        onItemEditado={onEstoqueAtualizado}
+      />
+
+      <ExcluirItemModal
+        aberto={itemParaExcluir !== null}
+        item={itemParaExcluir}
+        onClose={() => setItemParaExcluir(null)}
+        onItemExcluido={onEstoqueAtualizado}
       />
     </div>
   );
