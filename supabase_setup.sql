@@ -16,8 +16,10 @@ CREATE TABLE IF NOT EXISTS public.usuarios_autorizados (
   criado_em timestamptz NOT NULL DEFAULT now()
 );
 
--- Como cadastrar o primeiro e-mail autorizado (substitua pelo seu Gmail real e descomente):
-INSERT INTO usuarios_autorizados (email, nome) VALUES ('darofelipebarross@gmail.com', 'Dario TI');
+-- Cadastro do primeiro e-mail autorizado (ON CONFLICT evita erro em reexecuções):
+INSERT INTO public.usuarios_autorizados (email, nome)
+VALUES ('darofelipebarross@gmail.com', 'Dario TI')
+ON CONFLICT (email) DO NOTHING;
 
 -- Tabela de equipamentos e insumos em estoque
 CREATE TABLE IF NOT EXISTS public.itens (
@@ -42,33 +44,42 @@ CREATE TABLE IF NOT EXISTS public.movimentacoes (
   criado_em timestamptz NOT NULL DEFAULT now()
 );
 
--- Índices úteis para consultas rápidas no celular
+-- Garante a coluna usuario_ti caso a tabela tenha sido criada por versão anterior
+ALTER TABLE public.movimentacoes ADD COLUMN IF NOT EXISTS usuario_ti text;
+
+-- Índices para consultas rápidas e cobertura de chave estrangeira
 CREATE INDEX IF NOT EXISTS idx_itens_nome ON public.itens (nome);
+CREATE INDEX IF NOT EXISTS idx_movimentacoes_item_id ON public.movimentacoes (item_id);
 CREATE INDEX IF NOT EXISTS idx_movimentacoes_criado_em ON public.movimentacoes (criado_em DESC);
 CREATE INDEX IF NOT EXISTS idx_movimentacoes_tipo ON public.movimentacoes (tipo);
 
 -- ============================================================================
--- 2. SEGURANÇA: ROW LEVEL SECURITY (RLS) E FUNÇÃO AUXILIAR ANTI-RECURSÃO
+-- 2. SEGURANÇA: ROW LEVEL SECURITY (RLS) E FUNÇÃO AUXILIAR EM SCHEMA PRIVADO
 -- ============================================================================
 
--- Função SECURITY DEFINER para verificar se o e-mail do JWT (auth.jwt() ->> 'email')
--- consta em usuarios_autorizados sem gerar recursão infinita na política da própria tabela.
-CREATE OR REPLACE FUNCTION public.usuario_ti_autorizado()
+CREATE SCHEMA IF NOT EXISTS private;
+
+-- Função SECURITY DEFINER isolada fora do schema public (não exposta via Data API)
+-- para verificar se o usuário autenticado consta em usuarios_autorizados sem recursão.
+CREATE OR REPLACE FUNCTION private.usuario_ti_autorizado()
 RETURNS boolean
 LANGUAGE sql
 SECURITY DEFINER
 STABLE
-SET search_path = public
+SET search_path = ''
 AS $$
-  SELECT EXISTS (
-    SELECT 1
-    FROM public.usuarios_autorizados ua
-    WHERE lower(trim(ua.email)) = lower(trim(coalesce(auth.jwt() ->> 'email', '')))
-  );
+  SELECT (SELECT auth.uid()) IS NOT NULL
+     AND EXISTS (
+       SELECT 1
+       FROM public.usuarios_autorizados ua
+       WHERE lower(trim(ua.email)) = lower(trim(coalesce((SELECT auth.jwt()) ->> 'email', '')))
+     );
 $$;
 
-REVOKE ALL ON FUNCTION public.usuario_ti_autorizado() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.usuario_ti_autorizado() TO authenticated, anon;
+REVOKE ALL ON SCHEMA private FROM PUBLIC, anon;
+GRANT USAGE ON SCHEMA private TO authenticated;
+REVOKE ALL ON FUNCTION private.usuario_ti_autorizado() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION private.usuario_ti_autorizado() TO authenticated;
 
 -- Ativar RLS em todas as tabelas
 ALTER TABLE public.usuarios_autorizados ENABLE ROW LEVEL SECURITY;
@@ -80,27 +91,31 @@ DROP POLICY IF EXISTS "Acesso completo apenas para TI autorizada - usuarios" ON 
 DROP POLICY IF EXISTS "Acesso completo apenas para TI autorizada - itens" ON public.itens;
 DROP POLICY IF EXISTS "Acesso completo apenas para TI autorizada - movimentacoes" ON public.movimentacoes;
 
--- Políticas de leitura e escrita exigindo que auth.jwt() ->> 'email' exista em usuarios_autorizados
+-- Políticas de leitura e escrita exigindo autorização na equipe de TI
 CREATE POLICY "Acesso completo apenas para TI autorizada - usuarios"
   ON public.usuarios_autorizados
   FOR ALL
   TO authenticated
-  USING (public.usuario_ti_autorizado())
-  WITH CHECK (public.usuario_ti_autorizado());
+  USING ((SELECT private.usuario_ti_autorizado()))
+  WITH CHECK ((SELECT private.usuario_ti_autorizado()));
 
 CREATE POLICY "Acesso completo apenas para TI autorizada - itens"
   ON public.itens
   FOR ALL
   TO authenticated
-  USING (public.usuario_ti_autorizado())
-  WITH CHECK (public.usuario_ti_autorizado());
+  USING ((SELECT private.usuario_ti_autorizado()))
+  WITH CHECK ((SELECT private.usuario_ti_autorizado()));
 
 CREATE POLICY "Acesso completo apenas para TI autorizada - movimentacoes"
   ON public.movimentacoes
   FOR ALL
   TO authenticated
-  USING (public.usuario_ti_autorizado())
-  WITH CHECK (public.usuario_ti_autorizado());
+  USING ((SELECT private.usuario_ti_autorizado()))
+  WITH CHECK ((SELECT private.usuario_ti_autorizado()));
+
+-- Limpa função/sobrecarga legada caso exista
+DROP FUNCTION IF EXISTS public.usuario_ti_autorizado();
+DROP FUNCTION IF EXISTS public.registrar_saida(uuid, integer, text, text, text);
 
 -- ============================================================================
 -- 3. FUNÇÕES RPC TRANSACIONAIS
@@ -118,7 +133,7 @@ CREATE OR REPLACE FUNCTION public.registrar_saida(
 RETURNS bigint
 LANGUAGE plpgsql
 SECURITY INVOKER
-SET search_path = public
+SET search_path = ''
 AS $$
 DECLARE
   v_item_nome text;
@@ -126,7 +141,7 @@ DECLARE
   v_protocolo_id bigint;
   v_usuario_ti_final text;
 BEGIN
-  IF NOT public.usuario_ti_autorizado() THEN
+  IF NOT private.usuario_ti_autorizado() THEN
     RAISE EXCEPTION 'Acesso negado: usuário não autorizado na equipe de TI.';
   END IF;
 
@@ -199,6 +214,7 @@ BEGIN
 END;
 $$;
 
+REVOKE ALL ON FUNCTION public.registrar_saida(uuid, int, text, text, text, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.registrar_saida(uuid, int, text, text, text, text) TO authenticated;
 
 -- 3.2 Registrar Entrada / Novo Item (Upsert somando saldo + registro no histórico)
@@ -210,7 +226,7 @@ CREATE OR REPLACE FUNCTION public.registrar_entrada(
 RETURNS bigint
 LANGUAGE plpgsql
 SECURITY INVOKER
-SET search_path = public
+SET search_path = ''
 AS $$
 DECLARE
   v_nome_limpo text;
@@ -220,7 +236,7 @@ DECLARE
   v_usuario_ti text;
   v_movimentacao_id bigint;
 BEGIN
-  IF NOT public.usuario_ti_autorizado() THEN
+  IF NOT private.usuario_ti_autorizado() THEN
     RAISE EXCEPTION 'Acesso negado: usuário não autorizado na equipe de TI.';
   END IF;
 
@@ -299,4 +315,5 @@ BEGIN
 END;
 $$;
 
+REVOKE ALL ON FUNCTION public.registrar_entrada(text, int, int) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.registrar_entrada(text, int, int) TO authenticated;
