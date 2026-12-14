@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS public.usuarios_autorizados (
 
 -- Cadastro do primeiro e-mail autorizado (ON CONFLICT evita erro em reexecuções):
 INSERT INTO public.usuarios_autorizados (email, nome)
-VALUES ('darofelipebarross@gmail.com', 'Dario TI')
+VALUES ('dariofelipebarross@gmail.com', 'Dario TI')
 ON CONFLICT (email) DO NOTHING;
 
 -- Tabela de equipamentos e insumos em estoque
