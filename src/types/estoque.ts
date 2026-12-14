@@ -1,6 +1,9 @@
+export type PerfilUsuario = 'ADMIN' | 'TECNICO';
+
 export interface UsuarioAutorizado {
   email: string;
   nome: string | null;
+  perfil: PerfilUsuario;
   criado_em: string;
 }
 

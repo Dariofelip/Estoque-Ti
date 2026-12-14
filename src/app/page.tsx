@@ -19,6 +19,7 @@ import SaidaRapidaTab from '@/components/SaidaRapidaTab';
 import EstoqueTab from '@/components/EstoqueTab';
 import HistoricoTab from '@/components/HistoricoTab';
 import ReceiptModal from '@/components/ReceiptModal';
+import EquipeTiModal from '@/components/EquipeTiModal';
 
 export default function HomePage() {
   const [carregandoAuth, setCarregandoAuth] = useState(true);
@@ -35,6 +36,7 @@ export default function HomePage() {
 
   const [comprovanteAtivo, setComprovanteAtivo] =
     useState<DadosComprovante | null>(null);
+  const [modalEquipeAberto, setModalEquipeAberto] = useState(false);
 
   const carregarDadosSistema = useCallback(async () => {
     setAtualizandoDados(true);
@@ -86,7 +88,7 @@ export default function HomePage() {
       try {
         const { data, error } = await supabase
           .from('usuarios_autorizados')
-          .select('email, nome, criado_em')
+          .select('email, nome, perfil, criado_em')
           .ilike('email', emailUsuario)
           .maybeSingle();
 
@@ -145,9 +147,11 @@ export default function HomePage() {
     setUsuarioAutorizado(null);
     setAutorizado(null);
     setComprovanteAtivo(null);
+    setModalEquipeAberto(false);
   }, []);
 
   const emailLogado = session?.user?.email ?? '';
+  const isAdmin = usuarioAutorizado?.perfil === 'ADMIN';
 
   const nomeTecnico = useMemo(() => {
     if (usuarioAutorizado?.nome?.trim()) {
@@ -225,8 +229,10 @@ export default function HomePage() {
           nomeTecnico={nomeTecnico}
           emailTecnico={emailLogado}
           avatarUrl={avatarUrl}
+          isAdmin={isAdmin}
           atualizando={atualizandoDados}
           onRefresh={carregarDadosSistema}
+          onOpenEquipe={() => setModalEquipeAberto(true)}
           onSignOut={handleSignOut}
         />
 
@@ -277,6 +283,16 @@ export default function HomePage() {
         comprovante={comprovanteAtivo}
         onClose={() => setComprovanteAtivo(null)}
       />
+
+      {/* Modal de Gestão da Equipe TI (exclusivo para ADMIN) */}
+      {isAdmin ? (
+        <EquipeTiModal
+          aberto={modalEquipeAberto}
+          emailLogado={emailLogado}
+          onClose={() => setModalEquipeAberto(false)}
+          onUsuarioAtualizado={() => verificarAutorizacao(session)}
+        />
+      ) : null}
     </>
   );
 }

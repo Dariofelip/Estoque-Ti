@@ -1,14 +1,16 @@
 'use client';
 
 import React, { useState } from 'react';
-import { LogOut, MonitorCheck, RefreshCw } from 'lucide-react';
+import { LogOut, MonitorCheck, RefreshCw, Users } from 'lucide-react';
 
 interface HeaderProps {
   nomeTecnico: string;
   emailTecnico: string;
   avatarUrl?: string | null;
+  isAdmin?: boolean;
   atualizando: boolean;
   onRefresh: () => void;
+  onOpenEquipe?: () => void;
   onSignOut: () => Promise<void>;
 }
 
@@ -16,8 +18,10 @@ export default function Header({
   nomeTecnico,
   emailTecnico,
   avatarUrl,
+  isAdmin = false,
   atualizando,
   onRefresh,
+  onOpenEquipe,
   onSignOut,
 }: HeaderProps) {
   const [imgError, setImgError] = useState(false);
@@ -46,7 +50,19 @@ export default function Header({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {isAdmin && onOpenEquipe ? (
+            <button
+              type="button"
+              onClick={onOpenEquipe}
+              title="Gerenciar equipe autorizada"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 active:scale-95 px-2.5 py-1.5 text-xs font-semibold text-blue-700 transition"
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>Equipe</span>
+            </button>
+          ) : null}
+
           <button
             type="button"
             onClick={onRefresh}

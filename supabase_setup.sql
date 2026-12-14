@@ -13,13 +13,19 @@ CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 CREATE TABLE IF NOT EXISTS public.usuarios_autorizados (
   email text PRIMARY KEY,
   nome text,
+  perfil text NOT NULL DEFAULT 'TECNICO' CHECK (perfil IN ('ADMIN', 'TECNICO')),
   criado_em timestamptz NOT NULL DEFAULT now()
 );
 
--- Cadastro do primeiro e-mail autorizado (ON CONFLICT evita erro em reexecuções):
-INSERT INTO public.usuarios_autorizados (email, nome)
-VALUES ('dariofelipebarross@gmail.com', 'Dario TI')
-ON CONFLICT (email) DO NOTHING;
+-- Garante a coluna perfil caso a tabela tenha sido criada por versão anterior
+ALTER TABLE public.usuarios_autorizados
+  ADD COLUMN IF NOT EXISTS perfil text NOT NULL DEFAULT 'TECNICO'
+  CONSTRAINT usuarios_autorizados_perfil_check CHECK (perfil IN ('ADMIN', 'TECNICO'));
+
+-- Cadastro do primeiro Administrador (ON CONFLICT garante perfil ADMIN em reexecuções):
+INSERT INTO public.usuarios_autorizados (email, nome, perfil)
+VALUES ('dariofelipebarross@gmail.com', 'Dario', 'ADMIN')
+ON CONFLICT (email) DO UPDATE SET perfil = 'ADMIN';
 
 -- Tabela de equipamentos e insumos em estoque
 CREATE TABLE IF NOT EXISTS public.itens (
@@ -81,6 +87,70 @@ GRANT USAGE ON SCHEMA private TO authenticated;
 REVOKE ALL ON FUNCTION private.usuario_ti_autorizado() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION private.usuario_ti_autorizado() TO authenticated;
 
+-- Função SECURITY DEFINER para verificar se o usuário autenticado possui perfil ADMIN
+CREATE OR REPLACE FUNCTION private.usuario_ti_admin()
+RETURNS boolean
+LANGUAGE sql
+SECURITY DEFINER
+STABLE
+SET search_path = ''
+AS $$
+  SELECT (SELECT auth.uid()) IS NOT NULL
+     AND EXISTS (
+       SELECT 1
+       FROM public.usuarios_autorizados ua
+       WHERE lower(trim(ua.email)) = lower(trim(coalesce((SELECT auth.jwt()) ->> 'email', '')))
+         AND ua.perfil = 'ADMIN'
+     );
+$$;
+
+REVOKE ALL ON FUNCTION private.usuario_ti_admin() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION private.usuario_ti_admin() TO authenticated;
+
+-- Gatilho para normalizar e-mails e impedir que o ADMIN logado remova ou rebaixe a própria conta
+CREATE OR REPLACE FUNCTION private.proteger_conta_admin_logada()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = ''
+AS $$
+DECLARE
+  v_email_jwt text;
+BEGIN
+  v_email_jwt := lower(trim(coalesce(auth.jwt() ->> 'email', '')));
+
+  IF v_email_jwt <> '' AND lower(trim(OLD.email)) = v_email_jwt THEN
+    IF TG_OP = 'DELETE' THEN
+      RAISE EXCEPTION 'Por segurança, você não pode remover seu próprio acesso.';
+    ELSIF TG_OP = 'UPDATE' THEN
+      IF lower(trim(NEW.email)) <> lower(trim(OLD.email)) THEN
+        RAISE EXCEPTION 'Por segurança, não é permitido alterar o e-mail da sua própria sessão ativa.';
+      END IF;
+      IF NEW.perfil <> 'ADMIN' THEN
+        RAISE EXCEPTION 'Por segurança, você não pode remover seu próprio perfil de Administrador.';
+      END IF;
+    END IF;
+  END IF;
+
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+
+  NEW.email := lower(trim(NEW.email));
+  NEW.nome := nullif(trim(coalesce(NEW.nome, '')), '');
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION private.proteger_conta_admin_logada() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION private.proteger_conta_admin_logada() TO authenticated;
+
+DROP TRIGGER IF EXISTS trg_proteger_conta_admin_logada ON public.usuarios_autorizados;
+CREATE TRIGGER trg_proteger_conta_admin_logada
+  BEFORE INSERT OR UPDATE OR DELETE ON public.usuarios_autorizados
+  FOR EACH ROW
+  EXECUTE FUNCTION private.proteger_conta_admin_logada();
+
 -- Ativar RLS em todas as tabelas
 ALTER TABLE public.usuarios_autorizados ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.itens ENABLE ROW LEVEL SECURITY;
@@ -88,16 +158,44 @@ ALTER TABLE public.movimentacoes ENABLE ROW LEVEL SECURITY;
 
 -- Remover políticas antigas caso o script seja reexecutado
 DROP POLICY IF EXISTS "Acesso completo apenas para TI autorizada - usuarios" ON public.usuarios_autorizados;
+DROP POLICY IF EXISTS "Leitura de usuarios autorizados" ON public.usuarios_autorizados;
+DROP POLICY IF EXISTS "Admin cadastra usuarios autorizados" ON public.usuarios_autorizados;
+DROP POLICY IF EXISTS "Admin atualiza usuarios autorizados" ON public.usuarios_autorizados;
+DROP POLICY IF EXISTS "Admin remove usuarios autorizados" ON public.usuarios_autorizados;
 DROP POLICY IF EXISTS "Acesso completo apenas para TI autorizada - itens" ON public.itens;
 DROP POLICY IF EXISTS "Acesso completo apenas para TI autorizada - movimentacoes" ON public.movimentacoes;
 
--- Políticas de leitura e escrita exigindo autorização na equipe de TI
-CREATE POLICY "Acesso completo apenas para TI autorizada - usuarios"
+-- Políticas granulares para usuarios_autorizados (ADMIN gerencia todos; TECNICO lê apenas o próprio registro)
+CREATE POLICY "Leitura de usuarios autorizados"
   ON public.usuarios_autorizados
-  FOR ALL
+  FOR SELECT
   TO authenticated
-  USING ((SELECT private.usuario_ti_autorizado()))
-  WITH CHECK ((SELECT private.usuario_ti_autorizado()));
+  USING (
+    (SELECT private.usuario_ti_admin())
+    OR lower(trim(email)) = lower(trim(coalesce((SELECT auth.jwt()) ->> 'email', '')))
+  );
+
+CREATE POLICY "Admin cadastra usuarios autorizados"
+  ON public.usuarios_autorizados
+  FOR INSERT
+  TO authenticated
+  WITH CHECK ((SELECT private.usuario_ti_admin()));
+
+CREATE POLICY "Admin atualiza usuarios autorizados"
+  ON public.usuarios_autorizados
+  FOR UPDATE
+  TO authenticated
+  USING ((SELECT private.usuario_ti_admin()))
+  WITH CHECK ((SELECT private.usuario_ti_admin()));
+
+CREATE POLICY "Admin remove usuarios autorizados"
+  ON public.usuarios_autorizados
+  FOR DELETE
+  TO authenticated
+  USING (
+    (SELECT private.usuario_ti_admin())
+    AND lower(trim(email)) <> lower(trim(coalesce((SELECT auth.jwt()) ->> 'email', '')))
+  );
 
 CREATE POLICY "Acesso completo apenas para TI autorizada - itens"
   ON public.itens
