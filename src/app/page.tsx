@@ -230,13 +230,16 @@ export default function HomePage() {
           emailTecnico={emailLogado}
           avatarUrl={avatarUrl}
           isAdmin={isAdmin}
+          abaAtiva={abaAtiva}
+          onChangeAba={setAbaAtiva}
+          alertasEstoqueCount={alertasEstoqueCount}
           atualizando={atualizandoDados}
           onRefresh={carregarDadosSistema}
           onOpenEquipe={() => setModalEquipeAberto(true)}
           onSignOut={handleSignOut}
         />
 
-        <main className="flex-1 w-full max-w-2xl mx-auto px-4 pt-4 pb-24">
+        <main className="flex-1 w-full max-w-2xl md:max-w-6xl mx-auto px-4 md:px-6 lg:px-8 pt-4 md:pt-7 pb-24 md:pb-10">
           {erroCarregamento && (
             <div className="mb-4 rounded-xl bg-red-50 border border-red-200 p-3.5 flex items-start gap-2.5 text-xs text-red-700">
               <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
@@ -250,9 +253,12 @@ export default function HomePage() {
           {abaAtiva === 'saida' && (
             <SaidaRapidaTab
               itens={itens}
+              movimentacoesRecentes={movimentacoes}
               usuarioTiFormatado={usuarioTiFormatado}
               onSaidaRegistrada={handleSaidaRegistrada}
               onIrParaEstoque={() => setAbaAtiva('estoque')}
+              onIrParaHistorico={() => setAbaAtiva('historico')}
+              onAbrirComprovante={(comp) => setComprovanteAtivo(comp)}
             />
           )}
 

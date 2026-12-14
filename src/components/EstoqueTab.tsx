@@ -62,38 +62,46 @@ export default function EstoqueTab({
   };
 
   return (
-    <div className="space-y-4 pb-20">
+    <div className="space-y-4 md:space-y-5 pb-20 md:pb-4">
       {/* Resumo Rápido */}
-      <div className="grid grid-cols-3 gap-2.5">
-        <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm">
-          <span className="text-[11px] font-medium text-slate-500 block">Catálogo</span>
-          <span className="text-xl font-bold text-slate-900 mt-0.5 block">
+      <div className="grid grid-cols-3 gap-2.5 md:gap-4">
+        <div className="bg-white rounded-2xl border border-slate-200 p-3.5 md:p-5 shadow-sm">
+          <span className="text-[11px] md:text-xs font-medium text-slate-500 block">
+            Catálogo
+          </span>
+          <span className="text-xl md:text-3xl font-bold text-slate-900 mt-0.5 md:mt-1 block">
             {resumo.totalTipos}
           </span>
-          <span className="text-[10px] text-slate-400">itens</span>
+          <span className="text-[10px] md:text-xs text-slate-400">
+            itens cadastrados
+          </span>
         </div>
 
-        <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm">
-          <span className="text-[11px] font-medium text-slate-500 block">Unidades</span>
-          <span className="text-xl font-bold text-blue-700 mt-0.5 block">
+        <div className="bg-white rounded-2xl border border-slate-200 p-3.5 md:p-5 shadow-sm">
+          <span className="text-[11px] md:text-xs font-medium text-slate-500 block">
+            Unidades
+          </span>
+          <span className="text-xl md:text-3xl font-bold text-blue-700 mt-0.5 md:mt-1 block">
             {resumo.totalUnidades}
           </span>
-          <span className="text-[10px] text-slate-400">em saldo</span>
+          <span className="text-[10px] md:text-xs text-slate-400">
+            em saldo total
+          </span>
         </div>
 
         <button
           type="button"
           onClick={() => setApenasCriticos((prev) => !prev)}
-          className={`rounded-2xl border p-3.5 text-left shadow-sm transition ${
+          className={`rounded-2xl border p-3.5 md:p-5 text-left shadow-sm transition ${
             apenasCriticos
               ? 'bg-red-600 border-red-600 text-white'
               : resumo.criticos > 0
-              ? 'bg-amber-50 border-amber-300 text-amber-900'
-              : 'bg-white border-slate-200 text-slate-900'
+              ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100/70'
+              : 'bg-white border-slate-200 text-slate-900 hover:bg-slate-50'
           }`}
         >
           <span
-            className={`text-[11px] font-medium block ${
+            className={`text-[11px] md:text-xs font-medium block ${
               apenasCriticos
                 ? 'text-red-100'
                 : resumo.criticos > 0
@@ -103,9 +111,11 @@ export default function EstoqueTab({
           >
             Baixo Saldo
           </span>
-          <span className="text-xl font-bold mt-0.5 block">{resumo.criticos}</span>
+          <span className="text-xl md:text-3xl font-bold mt-0.5 md:mt-1 block">
+            {resumo.criticos}
+          </span>
           <span
-            className={`text-[10px] ${
+            className={`text-[10px] md:text-xs ${
               apenasCriticos
                 ? 'text-red-100 underline'
                 : resumo.criticos > 0
@@ -113,14 +123,14 @@ export default function EstoqueTab({
                 : 'text-slate-400'
             }`}
           >
-            {apenasCriticos ? 'Ver todos' : 'Toque p/ filtrar'}
+            {apenasCriticos ? 'Mostrar todos' : 'Filtrar críticos'}
           </span>
         </button>
       </div>
 
-      {/* Barra de Busca */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-3 shadow-sm">
-        <div className="relative">
+      {/* Barra de Busca + Botão Desktop "+ Nova Entrada / Item" */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-3 md:p-4 shadow-sm md:flex md:items-center md:justify-between md:gap-3">
+        <div className="relative flex-1">
           <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
           <input
             type="text"
@@ -130,11 +140,20 @@ export default function EstoqueTab({
             className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-10 pr-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-blue-600"
           />
         </div>
+
+        <button
+          type="button"
+          onClick={abrirModalNovoItem}
+          className="hidden md:inline-flex items-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white font-bold px-4 py-2.5 text-sm shadow-sm shadow-emerald-600/20 transition shrink-0"
+        >
+          <Plus className="w-4 h-4 stroke-[2.5]" />
+          <span>Nova Entrada / Item</span>
+        </button>
       </div>
 
-      {/* Lista de Itens */}
+      {/* Lista / Grade de Itens */}
       {itensFiltrados.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center shadow-sm">
+        <div className="bg-white rounded-2xl border border-slate-200 p-8 md:p-12 text-center shadow-sm">
           <Package className="w-10 h-10 text-slate-300 mx-auto mb-2.5" />
           <p className="text-sm font-semibold text-slate-700">
             {itens.length === 0
@@ -146,7 +165,7 @@ export default function EstoqueTab({
           </p>
         </div>
       ) : (
-        <div className="space-y-2.5">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5 md:gap-4">
           {itensFiltrados.map((item) => {
             const esgotado = item.quantidade === 0;
             const estoqueBaixo = !esgotado && item.quantidade <= item.estoque_minimo;
@@ -154,40 +173,40 @@ export default function EstoqueTab({
             return (
               <div
                 key={item.id}
-                className={`rounded-2xl border p-4 shadow-sm transition flex items-center justify-between gap-3 ${
+                className={`rounded-2xl border p-4 md:p-5 shadow-sm transition flex items-center justify-between gap-3 ${
                   esgotado
                     ? 'bg-red-50/90 border-red-300'
                     : estoqueBaixo
                     ? 'bg-amber-50/90 border-amber-300'
-                    : 'bg-white border-slate-200'
+                    : 'bg-white border-slate-200 hover:border-slate-300'
                 }`}
               >
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="text-sm font-bold text-slate-900 break-words">
+                    <h3 className="text-sm md:text-base font-bold text-slate-900 break-words">
                       {item.nome}
                     </h3>
 
-                    {esgotado && (
+                    {esgotado ? (
                       <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-red-600 text-white">
                         <XCircle className="w-3 h-3" />
                         Sem Estoque
                       </span>
-                    )}
+                    ) : null}
 
-                    {estoqueBaixo && (
+                    {estoqueBaixo ? (
                       <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-amber-500 text-white">
                         <AlertTriangle className="w-3 h-3" />
                         Estoque Baixo
                       </span>
-                    )}
+                    ) : null}
 
-                    {!esgotado && !estoqueBaixo && (
+                    {!esgotado && !estoqueBaixo ? (
                       <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
                         <CheckCircle2 className="w-3 h-3" />
                         Regular
                       </span>
-                    )}
+                    ) : null}
                   </div>
 
                   <p className="text-xs text-slate-500 mt-1">
@@ -227,11 +246,11 @@ export default function EstoqueTab({
         </div>
       )}
 
-      {/* Botão Flutuante "+ Nova Entrada / Item" */}
+      {/* Botão Flutuante "+ Nova Entrada / Item" (exclusivo Mobile, oculto em md+) */}
       <button
         type="button"
         onClick={abrirModalNovoItem}
-        className="fixed bottom-20 right-4 sm:right-6 z-20 inline-flex items-center gap-2 rounded-full bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-bold px-5 py-3.5 text-sm shadow-xl shadow-emerald-700/30 transition no-print"
+        className="md:hidden fixed bottom-20 right-4 sm:right-6 z-20 inline-flex items-center gap-2 rounded-full bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-bold px-5 py-3.5 text-sm shadow-xl shadow-emerald-700/30 transition no-print"
       >
         <Plus className="w-5 h-5 stroke-[2.5]" />
         <span>+ Nova Entrada / Item</span>

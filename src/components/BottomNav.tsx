@@ -41,8 +41,8 @@ export default function BottomNav({
 
   return (
     <nav
-      aria-label="Navegação principal"
-      className="fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 pb-safe no-print"
+      aria-label="Navegação principal mobile"
+      className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 pb-safe no-print"
     >
       <div className="max-w-2xl mx-auto grid grid-cols-3">
         {abas.map((aba) => {

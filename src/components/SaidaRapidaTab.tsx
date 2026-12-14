@@ -14,9 +14,13 @@ import {
   AlertCircle,
   Loader2,
   PackagePlus,
+  Package,
+  ArrowRight,
+  Receipt,
+  Check,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
-import { DadosComprovante, ItemEstoque } from '@/types/estoque';
+import { DadosComprovante, ItemEstoque, Movimentacao } from '@/types/estoque';
 
 const SECRETARIAS_RAPIDAS = [
   'Saúde',
@@ -29,19 +33,39 @@ const SECRETARIAS_RAPIDAS = [
 
 interface SaidaRapidaTabProps {
   itens: ItemEstoque[];
+  movimentacoesRecentes?: Movimentacao[];
   usuarioTiFormatado: string;
   onSaidaRegistrada: (comprovante: DadosComprovante) => Promise<void>;
   onIrParaEstoque: () => void;
+  onIrParaHistorico?: () => void;
+  onAbrirComprovante?: (comprovante: DadosComprovante) => void;
+}
+
+function formatarDataCurta(iso: string): string {
+  try {
+    return new Intl.DateTimeFormat('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date(iso));
+  } catch {
+    return iso;
+  }
 }
 
 export default function SaidaRapidaTab({
   itens,
+  movimentacoesRecentes = [],
   usuarioTiFormatado,
   onSaidaRegistrada,
   onIrParaEstoque,
+  onIrParaHistorico,
+  onAbrirComprovante,
 }: SaidaRapidaTabProps) {
   const [dropdownAberto, setDropdownAberto] = useState(false);
   const [buscaEquipamento, setBuscaEquipamento] = useState('');
+  const [buscaLateral, setBuscaLateral] = useState('');
   const [itemSelecionadoId, setItemSelecionadoId] = useState<string>('');
   const [quantidade, setQuantidade] = useState<number>(1);
   const [secretaria, setSecretaria] = useState<string>('');
@@ -83,17 +107,30 @@ export default function SaidaRapidaTab({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  const itensOrdenados = useMemo(() => {
+    return [...itens].sort((a, b) => {
+      if (a.quantidade > 0 && b.quantidade === 0) return -1;
+      if (a.quantidade === 0 && b.quantidade > 0) return 1;
+      return a.nome.localeCompare(b.nome, 'pt-BR');
+    });
+  }, [itens]);
+
   const itensFiltrados = useMemo(() => {
     const termo = buscaEquipamento.trim().toLowerCase();
-    return [...itens]
-      .filter((item) => item.nome.toLowerCase().includes(termo))
-      .sort((a, b) => {
-        // Itens com saldo positivo primeiro, depois ordem alfabética
-        if (a.quantidade > 0 && b.quantidade === 0) return -1;
-        if (a.quantidade === 0 && b.quantidade > 0) return 1;
-        return a.nome.localeCompare(b.nome, 'pt-BR');
-      });
-  }, [itens, buscaEquipamento]);
+    if (!termo) return itensOrdenados;
+    return itensOrdenados.filter((item) => item.nome.toLowerCase().includes(termo));
+  }, [itensOrdenados, buscaEquipamento]);
+
+  const itensPainelLateral = useMemo(() => {
+    const termo = buscaLateral.trim().toLowerCase();
+    if (!termo) return itensOrdenados;
+    return itensOrdenados.filter((item) => item.nome.toLowerCase().includes(termo));
+  }, [itensOrdenados, buscaLateral]);
+
+  const ultimasSaidas = useMemo(
+    () => movimentacoesRecentes.filter((m) => m.tipo === 'SAIDA').slice(0, 5),
+    [movimentacoesRecentes]
+  );
 
   const saldoMaximo = itemSelecionado?.quantidade ?? 1;
 
@@ -196,24 +233,25 @@ export default function SaidaRapidaTab({
   const itensDisponiveisCount = itens.filter((i) => i.quantidade > 0).length;
 
   return (
-    <div className="space-y-4">
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5">
-        <div className="flex items-center justify-between mb-4">
+    <div className="lg:grid lg:grid-cols-12 lg:gap-6 lg:items-start space-y-4 lg:space-y-0">
+      {/* Coluna Principal: Formulário de Cessão / Saída Rápida */}
+      <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 lg:p-6">
+        <div className="flex items-center justify-between mb-4 lg:mb-5">
           <div>
-            <h2 className="text-base font-bold text-slate-900">
+            <h2 className="text-base lg:text-lg font-bold text-slate-900">
               Nova Cessão / Saída Rápida
             </h2>
             <p className="text-xs text-slate-500">
               Baixa imediata no estoque com emissão de comprovante digital
             </p>
           </div>
-          <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-100">
+          <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-100 shrink-0">
             {itensDisponiveisCount} disp.
           </span>
         </div>
 
         {itens.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center">
+          <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 lg:p-10 text-center">
             <p className="text-sm font-semibold text-slate-700">
               Nenhum equipamento cadastrado no estoque ainda
             </p>
@@ -231,176 +269,179 @@ export default function SaidaRapidaTab({
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-5">
-            {erro && (
+            {erro ? (
               <div className="rounded-xl bg-red-50 border border-red-200 p-3.5 flex items-start gap-2.5 text-xs text-red-700">
                 <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
                 <span className="font-medium">{erro}</span>
               </div>
-            )}
+            ) : null}
 
-            {/* 1. Dropdown com Busca do Equipamento */}
-            <div ref={dropdownRef} className="relative">
-              <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600 mb-1.5">
-                1. Equipamento / Material *
-              </label>
+            {/* No celular empilha (1 col); no computador divide Equipamento (7 cols) + Quantidade (5 cols) */}
+            <div className="space-y-5 md:space-y-0 md:grid md:grid-cols-12 md:gap-4 md:items-start">
+              {/* 1. Dropdown com Busca do Equipamento */}
+              <div ref={dropdownRef} className="relative md:col-span-7">
+                <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600 mb-1.5">
+                  1. Equipamento / Material *
+                </label>
 
-              <button
-                type="button"
-                onClick={() => setDropdownAberto((prev) => !prev)}
-                className={`w-full flex items-center justify-between gap-2 rounded-xl border px-3.5 py-3.5 text-left text-sm transition ${
-                  dropdownAberto
-                    ? 'border-blue-600 ring-2 ring-blue-100 bg-white'
-                    : 'border-slate-300 bg-white hover:border-slate-400'
-                }`}
-              >
-                {itemSelecionado ? (
-                  <div className="flex items-center justify-between w-full pr-1 min-w-0 gap-2">
-                    <span className="font-semibold text-slate-900 truncate">
-                      {itemSelecionado.nome}
-                    </span>
-                    <span
-                      className={`shrink-0 text-xs font-bold px-2.5 py-0.5 rounded-full ${
-                        itemSelecionado.quantidade <= itemSelecionado.estoque_minimo
-                          ? 'bg-amber-100 text-amber-800'
-                          : 'bg-emerald-100 text-emerald-800'
-                      }`}
-                    >
-                      Saldo: {itemSelecionado.quantidade}
-                    </span>
-                  </div>
-                ) : (
-                  <span className="text-slate-400">
-                    Toque para buscar e selecionar o item...
-                  </span>
-                )}
-                <ChevronDown
-                  className={`w-4 h-4 text-slate-500 shrink-0 transition-transform ${
-                    dropdownAberto ? 'rotate-180' : ''
+                <button
+                  type="button"
+                  onClick={() => setDropdownAberto((prev) => !prev)}
+                  className={`w-full flex items-center justify-between gap-2 rounded-xl border px-3.5 py-3.5 md:h-[50px] md:py-0 text-left text-sm transition ${
+                    dropdownAberto
+                      ? 'border-blue-600 ring-2 ring-blue-100 bg-white'
+                      : 'border-slate-300 bg-white hover:border-slate-400'
                   }`}
-                />
-              </button>
-
-              {dropdownAberto && (
-                <div className="absolute z-20 mt-1.5 w-full rounded-2xl bg-white border border-slate-200 shadow-xl overflow-hidden">
-                  <div className="p-2.5 border-b border-slate-100 bg-slate-50">
-                    <div className="relative">
-                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        value={buscaEquipamento}
-                        onChange={(e) => setBuscaEquipamento(e.target.value)}
-                        placeholder="Filtrar equipamento pelo nome..."
-                        autoFocus
-                        className="w-full rounded-xl border border-slate-200 bg-white pl-9 pr-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
-                      />
+                >
+                  {itemSelecionado ? (
+                    <div className="flex items-center justify-between w-full pr-1 min-w-0 gap-2">
+                      <span className="font-semibold text-slate-900 truncate">
+                        {itemSelecionado.nome}
+                      </span>
+                      <span
+                        className={`shrink-0 text-xs font-bold px-2.5 py-0.5 rounded-full ${
+                          itemSelecionado.quantidade <= itemSelecionado.estoque_minimo
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-emerald-100 text-emerald-800'
+                        }`}
+                      >
+                        Saldo: {itemSelecionado.quantidade}
+                      </span>
                     </div>
-                  </div>
+                  ) : (
+                    <span className="text-slate-400 truncate">
+                      Buscar e selecionar o item...
+                    </span>
+                  )}
+                  <ChevronDown
+                    className={`w-4 h-4 text-slate-500 shrink-0 transition-transform ${
+                      dropdownAberto ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
 
-                  <div className="max-h-64 overflow-y-auto divide-y divide-slate-100">
-                    {itensFiltrados.length === 0 ? (
-                      <div className="p-4 text-center text-xs text-slate-500">
-                        Nenhum item encontrado para &ldquo;{buscaEquipamento}&rdquo;.
+                {dropdownAberto ? (
+                  <div className="absolute z-20 mt-1.5 w-full rounded-2xl bg-white border border-slate-200 shadow-xl overflow-hidden">
+                    <div className="p-2.5 border-b border-slate-100 bg-slate-50">
+                      <div className="relative">
+                        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={buscaEquipamento}
+                          onChange={(e) => setBuscaEquipamento(e.target.value)}
+                          placeholder="Filtrar equipamento pelo nome..."
+                          autoFocus
+                          className="w-full rounded-xl border border-slate-200 bg-white pl-9 pr-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
+                        />
                       </div>
-                    ) : (
-                      itensFiltrados.map((item) => {
-                        const semSaldo = item.quantidade <= 0;
-                        const estoqueBaixo =
-                          !semSaldo && item.quantidade <= item.estoque_minimo;
-                        const selecionado = item.id === itemSelecionadoId;
+                    </div>
 
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            disabled={semSaldo}
-                            onClick={() => selecionarEquipamento(item)}
-                            className={`w-full flex items-center justify-between gap-3 px-4 py-3 text-left text-sm transition ${
-                              semSaldo
-                                ? 'bg-slate-50 text-slate-400 cursor-not-allowed'
-                                : selecionado
-                                ? 'bg-blue-50 text-blue-900 font-semibold'
-                                : 'hover:bg-slate-50 text-slate-800'
-                            }`}
-                          >
-                            <span className="truncate">
-                              {item.nome} (Saldo: {item.quantidade})
-                            </span>
+                    <div className="max-h-64 overflow-y-auto divide-y divide-slate-100">
+                      {itensFiltrados.length === 0 ? (
+                        <div className="p-4 text-center text-xs text-slate-500">
+                          Nenhum item encontrado para &ldquo;{buscaEquipamento}&rdquo;.
+                        </div>
+                      ) : (
+                        itensFiltrados.map((item) => {
+                          const semSaldo = item.quantidade <= 0;
+                          const estoqueBaixo =
+                            !semSaldo && item.quantidade <= item.estoque_minimo;
+                          const selecionado = item.id === itemSelecionadoId;
 
-                            <span
-                              className={`shrink-0 text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              disabled={semSaldo}
+                              onClick={() => selecionarEquipamento(item)}
+                              className={`w-full flex items-center justify-between gap-3 px-4 py-3 text-left text-sm transition ${
                                 semSaldo
-                                  ? 'bg-red-100 text-red-700'
-                                  : estoqueBaixo
-                                  ? 'bg-amber-100 text-amber-800'
-                                  : 'bg-slate-100 text-slate-700'
+                                  ? 'bg-slate-50 text-slate-400 cursor-not-allowed'
+                                  : selecionado
+                                  ? 'bg-blue-50 text-blue-900 font-semibold'
+                                  : 'hover:bg-slate-50 text-slate-800'
                               }`}
                             >
-                              {semSaldo
-                                ? 'Esgotado'
-                                : estoqueBaixo
-                                ? `Baixo (${item.quantidade})`
-                                : `Disp: ${item.quantidade}`}
-                            </span>
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
+                              <span className="truncate">
+                                {item.nome} (Saldo: {item.quantidade})
+                              </span>
 
-            {/* 2. Seletor Numérico de Quantidade com Botões Grandes */}
-            <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600">
-                  2. Quantidade *
-                </label>
-                {itemSelecionado && (
-                  <span className="text-xs text-slate-500">
-                    Máximo disponível: <strong>{saldoMaximo}</strong>
-                  </span>
-                )}
+                              <span
+                                className={`shrink-0 text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                                  semSaldo
+                                    ? 'bg-red-100 text-red-700'
+                                    : estoqueBaixo
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-slate-100 text-slate-700'
+                                }`}
+                              >
+                                {semSaldo
+                                  ? 'Esgotado'
+                                  : estoqueBaixo
+                                  ? `Baixo (${item.quantidade})`
+                                  : `Disp: ${item.quantidade}`}
+                              </span>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                ) : null}
               </div>
 
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => setQuantidade((q) => Math.max(1, q - 1))}
-                  disabled={!itemSelecionado || quantidade <= 1}
-                  aria-label="Diminuir quantidade"
-                  className="w-14 h-14 rounded-2xl border border-slate-300 bg-slate-50 hover:bg-slate-100 active:scale-95 flex items-center justify-center text-slate-800 transition disabled:opacity-40 disabled:cursor-not-allowed"
-                >
-                  <Minus className="w-6 h-6" />
-                </button>
+              {/* 2. Seletor Numérico de Quantidade */}
+              <div className="md:col-span-5">
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600">
+                    2. Quantidade *
+                  </label>
+                  {itemSelecionado ? (
+                    <span className="text-xs text-slate-500">
+                      Máx: <strong>{saldoMaximo}</strong>
+                    </span>
+                  ) : null}
+                </div>
 
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min={1}
-                  max={saldoMaximo}
-                  value={quantidade}
-                  disabled={!itemSelecionado}
-                  onChange={(e) => {
-                    const val = parseInt(e.target.value, 10);
-                    if (Number.isNaN(val)) {
-                      setQuantidade(1);
-                    } else {
-                      setQuantidade(Math.min(Math.max(1, val), saldoMaximo));
-                    }
-                  }}
-                  className="flex-1 h-14 rounded-2xl border border-slate-300 bg-white text-center text-2xl font-bold text-slate-900 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-50 disabled:text-slate-400"
-                />
+                <div className="flex items-center gap-3 md:gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setQuantidade((q) => Math.max(1, q - 1))}
+                    disabled={!itemSelecionado || quantidade <= 1}
+                    aria-label="Diminuir quantidade"
+                    className="w-14 h-14 md:w-12 md:h-[50px] rounded-2xl md:rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 active:scale-95 flex items-center justify-center text-slate-800 transition disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <Minus className="w-6 h-6 md:w-5 md:h-5" />
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={() => setQuantidade((q) => Math.min(saldoMaximo, q + 1))}
-                  disabled={!itemSelecionado || quantidade >= saldoMaximo}
-                  aria-label="Aumentar quantidade"
-                  className="w-14 h-14 rounded-2xl border border-slate-300 bg-slate-50 hover:bg-slate-100 active:scale-95 flex items-center justify-center text-slate-800 transition disabled:opacity-40 disabled:cursor-not-allowed"
-                >
-                  <Plus className="w-6 h-6" />
-                </button>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min={1}
+                    max={saldoMaximo}
+                    value={quantidade}
+                    disabled={!itemSelecionado}
+                    onChange={(e) => {
+                      const val = parseInt(e.target.value, 10);
+                      if (Number.isNaN(val)) {
+                        setQuantidade(1);
+                      } else {
+                        setQuantidade(Math.min(Math.max(1, val), saldoMaximo));
+                      }
+                    }}
+                    className="flex-1 min-w-0 h-14 md:h-[50px] rounded-2xl md:rounded-xl border border-slate-300 bg-white text-center text-2xl md:text-xl font-bold text-slate-900 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-50 disabled:text-slate-400"
+                  />
+
+                  <button
+                    type="button"
+                    onClick={() => setQuantidade((q) => Math.min(saldoMaximo, q + 1))}
+                    disabled={!itemSelecionado || quantidade >= saldoMaximo}
+                    aria-label="Aumentar quantidade"
+                    className="w-14 h-14 md:w-12 md:h-[50px] rounded-2xl md:rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 active:scale-95 flex items-center justify-center text-slate-800 transition disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <Plus className="w-6 h-6 md:w-5 md:h-5" />
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -534,6 +575,178 @@ export default function SaidaRapidaTab({
           </form>
         )}
       </div>
+
+      {/* Painel Lateral Exclusivo para Computador (lg >= 1024px) */}
+      <aside className="hidden lg:flex lg:flex-col lg:col-span-5 gap-5">
+        {/* Card 1: Seleção Rápida de Equipamentos */}
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <div className="flex items-center gap-2">
+              <Package className="w-4 h-4 text-blue-600" />
+              <h3 className="text-sm font-bold text-slate-900">
+                Seleção Rápida do Estoque
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={onIrParaEstoque}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:text-blue-800 transition"
+            >
+              <span>Gerenciar</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {itens.length > 0 ? (
+            <>
+              <div className="relative mb-3">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={buscaLateral}
+                  onChange={(e) => setBuscaLateral(e.target.value)}
+                  placeholder="Clique em um item para selecionar..."
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <div className="max-h-72 overflow-y-auto space-y-1.5 pr-1">
+                {itensPainelLateral.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-slate-400">
+                    Nenhum equipamento encontrado.
+                  </p>
+                ) : (
+                  itensPainelLateral.map((item) => {
+                    const semSaldo = item.quantidade <= 0;
+                    const estoqueBaixo = !semSaldo && item.quantidade <= item.estoque_minimo;
+                    const selecionado = item.id === itemSelecionadoId;
+
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        disabled={semSaldo}
+                        onClick={() => selecionarEquipamento(item)}
+                        className={`w-full flex items-center justify-between gap-2.5 rounded-xl border px-3 py-2.5 text-left transition ${
+                          semSaldo
+                            ? 'border-slate-100 bg-slate-50/70 text-slate-400 cursor-not-allowed'
+                            : selecionado
+                            ? 'border-blue-500 bg-blue-50/80 text-blue-950 shadow-sm'
+                            : 'border-slate-200/80 bg-white hover:border-blue-300 hover:bg-slate-50 text-slate-800'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          {selecionado ? (
+                            <span className="w-4 h-4 rounded-full bg-blue-600 text-white flex items-center justify-center shrink-0">
+                              <Check className="w-2.5 h-2.5 stroke-[3]" />
+                            </span>
+                          ) : null}
+                          <span className="text-xs font-semibold truncate">
+                            {item.nome}
+                          </span>
+                        </div>
+
+                        <span
+                          className={`shrink-0 text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                            semSaldo
+                              ? 'bg-red-100 text-red-700'
+                              : estoqueBaixo
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-emerald-50 text-emerald-700 border border-emerald-200/70'
+                          }`}
+                        >
+                          {semSaldo ? '0 un.' : `${item.quantidade} un.`}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </>
+          ) : (
+            <p className="text-xs text-slate-500 py-3">
+              Cadastre itens na aba Estoque para visualizá-los aqui.
+            </p>
+          )}
+        </div>
+
+        {/* Card 2: Últimas Saídas / Comprovantes Recentes */}
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <div className="flex items-center gap-2">
+              <Receipt className="w-4 h-4 text-slate-700" />
+              <h3 className="text-sm font-bold text-slate-900">
+                Últimas Entregas Emitidas
+              </h3>
+            </div>
+            {onIrParaHistorico ? (
+              <button
+                type="button"
+                onClick={onIrParaHistorico}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:text-blue-800 transition"
+              >
+                <span>Histórico</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            ) : null}
+          </div>
+
+          {ultimasSaidas.length === 0 ? (
+            <p className="text-xs text-slate-400 py-4 text-center border border-dashed border-slate-200 rounded-xl">
+              Nenhuma entrega registrada ainda.
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {ultimasSaidas.map((mov) => (
+                <div
+                  key={mov.id}
+                  className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] font-mono font-bold text-slate-400">
+                        #{String(mov.id).padStart(4, '0')}
+                      </span>
+                      <span className="text-xs font-semibold text-slate-900 truncate">
+                        {mov.item_nome}
+                      </span>
+                      <span className="text-[11px] font-bold text-blue-700 shrink-0">
+                        ({mov.quantidade}x)
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                      {mov.secretaria || '—'} • {mov.recebedor || '—'} •{' '}
+                      {formatarDataCurta(mov.criado_em)}
+                    </p>
+                  </div>
+
+                  {onAbrirComprovante ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onAbrirComprovante({
+                          id: mov.id,
+                          criado_em: mov.criado_em,
+                          item_nome: mov.item_nome,
+                          quantidade: mov.quantidade,
+                          secretaria: mov.secretaria || 'Não informada',
+                          recebedor: mov.recebedor || 'Não informado',
+                          usuario_ti: mov.usuario_ti || 'Equipe de TI',
+                          observacao: mov.observacao,
+                        })
+                      }
+                      className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-200 hover:text-blue-700 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition"
+                    >
+                      <Receipt className="w-3 h-3" />
+                      <span>Nota</span>
+                    </button>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </aside>
     </div>
   );
 }
