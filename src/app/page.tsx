@@ -51,7 +51,7 @@ export default function HomePage() {
         supabase
           .from('movimentacoes')
           .select(
-            'id, tipo, item_id, item_nome, quantidade, secretaria, recebedor, usuario_ti, observacao, criado_em'
+            'id, tipo, item_id, item_nome, quantidade, quantidade_devolvida, secretaria, recebedor, usuario_ti, observacao, previsao_devolucao, devolvido_em, movimentacao_origem_id, condicao_devolucao, retornou_estoque, criado_em'
           )
           .order('criado_em', { ascending: false })
           .limit(200),
@@ -265,6 +265,7 @@ export default function HomePage() {
           {abaAtiva === 'estoque' && (
             <EstoqueTab
               itens={itens}
+              movimentacoes={movimentacoes}
               onEstoqueAtualizado={carregarDadosSistema}
             />
           )}
@@ -272,7 +273,9 @@ export default function HomePage() {
           {abaAtiva === 'historico' && (
             <HistoricoTab
               movimentacoes={movimentacoes}
+              usuarioTiFormatado={usuarioTiFormatado}
               onAbrirComprovante={(comp) => setComprovanteAtivo(comp)}
+              onDevolucaoRegistrada={handleSaidaRegistrada}
             />
           )}
         </main>

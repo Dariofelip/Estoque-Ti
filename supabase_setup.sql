@@ -36,43 +36,68 @@ CREATE TABLE IF NOT EXISTS public.itens (
   atualizado_em timestamptz NOT NULL DEFAULT now()
 );
 
--- Tabela de histórico de entradas, saídas (cessões), edições e exclusões
+-- Tabela de histórico de entradas, saídas (cessões), empréstimos, devoluções, edições e exclusões
 CREATE TABLE IF NOT EXISTS public.movimentacoes (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   tipo text NOT NULL,
   item_id uuid REFERENCES public.itens(id) ON DELETE SET NULL,
   item_nome text NOT NULL,
   quantidade int4 NOT NULL,
+  quantidade_devolvida int4 NOT NULL DEFAULT 0,
   secretaria text,
   recebedor text,
   usuario_ti text,
   observacao text,
+  previsao_devolucao date,
+  devolvido_em timestamptz,
+  movimentacao_origem_id bigint REFERENCES public.movimentacoes(id) ON DELETE SET NULL,
+  condicao_devolucao text,
+  retornou_estoque boolean,
   criado_em timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT movimentacoes_tipo_check
-    CHECK (tipo IN ('ENTRADA', 'SAIDA', 'EDICAO', 'EXCLUSAO')),
+    CHECK (tipo IN ('ENTRADA', 'SAIDA', 'EMPRESTIMO', 'DEVOLUCAO', 'EDICAO', 'EXCLUSAO')),
   CONSTRAINT movimentacoes_quantidade_check
     CHECK (
-      (tipo IN ('ENTRADA', 'SAIDA') AND quantidade > 0)
+      (tipo IN ('ENTRADA', 'SAIDA', 'EMPRESTIMO', 'DEVOLUCAO') AND quantidade > 0)
       OR (tipo IN ('EDICAO', 'EXCLUSAO') AND quantidade >= 0)
-    )
+    ),
+  CONSTRAINT movimentacoes_qtd_devolvida_check
+    CHECK (quantidade_devolvida >= 0 AND quantidade_devolvida <= quantidade),
+  CONSTRAINT movimentacoes_condicao_devolucao_check
+    CHECK (condicao_devolucao IS NULL OR condicao_devolucao IN ('BOAS_CONDICOES', 'COM_DEFEITO'))
 );
 
--- Atualiza constraints de tipo e quantidade caso a tabela tenha sido criada por versão anterior
+-- Garante colunas adicionais caso a tabela tenha sido criada por versão anterior
+ALTER TABLE public.movimentacoes
+  ADD COLUMN IF NOT EXISTS usuario_ti text,
+  ADD COLUMN IF NOT EXISTS quantidade_devolvida int4 NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS previsao_devolucao date,
+  ADD COLUMN IF NOT EXISTS devolvido_em timestamptz,
+  ADD COLUMN IF NOT EXISTS movimentacao_origem_id bigint REFERENCES public.movimentacoes(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS condicao_devolucao text,
+  ADD COLUMN IF NOT EXISTS retornou_estoque boolean;
+
+-- Atualiza constraints caso a tabela tenha sido criada por versão anterior
 ALTER TABLE public.movimentacoes
   DROP CONSTRAINT IF EXISTS movimentacoes_tipo_check,
-  DROP CONSTRAINT IF EXISTS movimentacoes_quantidade_check;
+  DROP CONSTRAINT IF EXISTS movimentacoes_quantidade_check,
+  DROP CONSTRAINT IF EXISTS movimentacoes_qtd_devolvida_check,
+  DROP CONSTRAINT IF EXISTS movimentacoes_condicao_devolucao_check;
 
 ALTER TABLE public.movimentacoes
   ADD CONSTRAINT movimentacoes_tipo_check
-    CHECK (tipo IN ('ENTRADA', 'SAIDA', 'EDICAO', 'EXCLUSAO')),
+    CHECK (tipo IN ('ENTRADA', 'SAIDA', 'EMPRESTIMO', 'DEVOLUCAO', 'EDICAO', 'EXCLUSAO')),
   ADD CONSTRAINT movimentacoes_quantidade_check
     CHECK (
-      (tipo IN ('ENTRADA', 'SAIDA') AND quantidade > 0)
+      (tipo IN ('ENTRADA', 'SAIDA', 'EMPRESTIMO', 'DEVOLUCAO') AND quantidade > 0)
       OR (tipo IN ('EDICAO', 'EXCLUSAO') AND quantidade >= 0)
-    );
+    ),
+  ADD CONSTRAINT movimentacoes_qtd_devolvida_check
+    CHECK (quantidade_devolvida >= 0 AND quantidade_devolvida <= quantidade),
+  ADD CONSTRAINT movimentacoes_condicao_devolucao_check
+    CHECK (condicao_devolucao IS NULL OR condicao_devolucao IN ('BOAS_CONDICOES', 'COM_DEFEITO'));
 
--- Garante a coluna usuario_ti caso a tabela tenha sido criada por versão anterior
-ALTER TABLE public.movimentacoes ADD COLUMN IF NOT EXISTS usuario_ti text;
+CREATE INDEX IF NOT EXISTS idx_movimentacoes_origem_id ON public.movimentacoes (movimentacao_origem_id);
 
 -- Índices para consultas rápidas e cobertura de chave estrangeira
 CREATE INDEX IF NOT EXISTS idx_itens_nome ON public.itens (nome);
@@ -232,22 +257,25 @@ CREATE POLICY "Acesso completo apenas para TI autorizada - movimentacoes"
   USING ((SELECT private.usuario_ti_autorizado()))
   WITH CHECK ((SELECT private.usuario_ti_autorizado()));
 
--- Limpa função/sobrecarga legada caso exista
+-- Limpa funções/sobrecargas legadas caso existam
 DROP FUNCTION IF EXISTS public.usuario_ti_autorizado();
 DROP FUNCTION IF EXISTS public.registrar_saida(uuid, integer, text, text, text);
+DROP FUNCTION IF EXISTS public.registrar_saida(uuid, integer, text, text, text, text);
 
 -- ============================================================================
 -- 3. FUNÇÕES RPC TRANSACIONAIS
 -- ============================================================================
 
--- 3.1 Registrar Saída / Cessão de Equipamento (com trava de linha FOR UPDATE)
+-- 3.1 Registrar Saída / Cessão ou Empréstimo Temporário (com trava de linha FOR UPDATE)
 CREATE OR REPLACE FUNCTION public.registrar_saida(
   p_item_id uuid,
   p_quantidade int,
   p_secretaria text,
   p_recebedor text,
   p_usuario_ti text,
-  p_observacao text DEFAULT NULL
+  p_observacao text DEFAULT NULL,
+  p_eh_emprestimo boolean DEFAULT false,
+  p_previsao_devolucao date DEFAULT NULL
 )
 RETURNS bigint
 LANGUAGE plpgsql
@@ -259,6 +287,7 @@ DECLARE
   v_saldo_atual int4;
   v_protocolo_id bigint;
   v_usuario_ti_final text;
+  v_tipo text;
 BEGIN
   IF NOT private.usuario_ti_autorizado() THEN
     RAISE EXCEPTION 'Acesso negado: usuário não autorizado na equipe de TI.';
@@ -269,7 +298,7 @@ BEGIN
   END IF;
 
   IF p_quantidade IS NULL OR p_quantidade <= 0 THEN
-    RAISE EXCEPTION 'A quantidade de saída deve ser maior que zero.';
+    RAISE EXCEPTION 'A quantidade deve ser maior que zero.';
   END IF;
 
   IF coalesce(trim(p_secretaria), '') = '' THEN
@@ -280,7 +309,6 @@ BEGIN
     RAISE EXCEPTION 'Informe o nome do servidor/recebedor.';
   END IF;
 
-  -- Trava a linha do item para evitar concorrência entre múltiplos técnicos
   SELECT nome, quantidade
     INTO v_item_nome, v_saldo_atual
     FROM public.itens
@@ -296,15 +324,14 @@ BEGIN
       v_item_nome, v_saldo_atual, p_quantidade;
   END IF;
 
-  -- Subtrai do estoque
   UPDATE public.itens
      SET quantidade = quantidade - p_quantidade,
          atualizado_em = now()
    WHERE id = p_item_id;
 
   v_usuario_ti_final := coalesce(nullif(trim(p_usuario_ti), ''), auth.jwt() ->> 'email');
+  v_tipo := CASE WHEN coalesce(p_eh_emprestimo, false) THEN 'EMPRESTIMO' ELSE 'SAIDA' END;
 
-  -- Registra a movimentação e retorna o número de protocolo (id)
   INSERT INTO public.movimentacoes (
     tipo,
     item_id,
@@ -314,10 +341,11 @@ BEGIN
     recebedor,
     usuario_ti,
     observacao,
+    previsao_devolucao,
     criado_em
   )
   VALUES (
-    'SAIDA',
+    v_tipo,
     p_item_id,
     v_item_nome,
     p_quantidade,
@@ -325,6 +353,7 @@ BEGIN
     trim(p_recebedor),
     v_usuario_ti_final,
     nullif(trim(coalesce(p_observacao, '')), ''),
+    CASE WHEN coalesce(p_eh_emprestimo, false) THEN p_previsao_devolucao ELSE NULL END,
     now()
   )
   RETURNING id INTO v_protocolo_id;
@@ -333,8 +362,152 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.registrar_saida(uuid, int, text, text, text, text) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.registrar_saida(uuid, int, text, text, text, text) TO authenticated;
+REVOKE ALL ON FUNCTION public.registrar_saida(uuid, int, text, text, text, text, boolean, date) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.registrar_saida(uuid, int, text, text, text, text, boolean, date) TO authenticated;
+
+-- 3.1b Registrar Devolução de Empréstimo ou Saída Normal (com condição e observação opcional)
+CREATE OR REPLACE FUNCTION public.registrar_devolucao(
+  p_movimentacao_id bigint,
+  p_quantidade int,
+  p_condicao text,
+  p_repor_estoque boolean DEFAULT true,
+  p_observacao text DEFAULT NULL
+)
+RETURNS bigint
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = ''
+AS $$
+DECLARE
+  v_orig record;
+  v_pendente int4;
+  v_item_id_alvo uuid;
+  v_repor_final boolean;
+  v_usuario_ti text;
+  v_devolucao_id bigint;
+BEGIN
+  IF NOT private.usuario_ti_autorizado() THEN
+    RAISE EXCEPTION 'Acesso negado: usuário não autorizado na equipe de TI.';
+  END IF;
+
+  IF p_movimentacao_id IS NULL THEN
+    RAISE EXCEPTION 'Movimentação de origem inválida.';
+  END IF;
+
+  IF p_quantidade IS NULL OR p_quantidade <= 0 THEN
+    RAISE EXCEPTION 'A quantidade devolvida deve ser maior que zero.';
+  END IF;
+
+  IF p_condicao IS NULL OR p_condicao NOT IN ('BOAS_CONDICOES', 'COM_DEFEITO') THEN
+    RAISE EXCEPTION 'Informe se o item foi devolvido em boas condições ou com defeito.';
+  END IF;
+
+  SELECT id, tipo, item_id, item_nome, quantidade, quantidade_devolvida, secretaria, recebedor
+    INTO v_orig
+    FROM public.movimentacoes
+   WHERE id = p_movimentacao_id
+     FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Registro original não encontrado no histórico.';
+  END IF;
+
+  IF v_orig.tipo NOT IN ('EMPRESTIMO', 'SAIDA') THEN
+    RAISE EXCEPTION 'Apenas registros de empréstimo ou saída permitem devolução.';
+  END IF;
+
+  v_pendente := v_orig.quantidade - v_orig.quantidade_devolvida;
+  IF v_pendente <= 0 THEN
+    RAISE EXCEPTION 'Este registro já teve todas as unidades devolvidas.';
+  END IF;
+
+  IF p_quantidade > v_pendente THEN
+    RAISE EXCEPTION 'Quantidade inválida. Restam % unidade(s) pendente(s) para devolução.', v_pendente;
+  END IF;
+
+  v_repor_final := coalesce(p_repor_estoque, p_condicao = 'BOAS_CONDICOES');
+  v_item_id_alvo := v_orig.item_id;
+
+  IF v_repor_final THEN
+    IF v_item_id_alvo IS NOT NULL THEN
+      SELECT id INTO v_item_id_alvo
+        FROM public.itens
+       WHERE id = v_item_id_alvo
+         FOR UPDATE;
+    END IF;
+
+    IF v_item_id_alvo IS NULL THEN
+      SELECT id INTO v_item_id_alvo
+        FROM public.itens
+       WHERE lower(trim(nome)) = lower(trim(v_orig.item_nome))
+         FOR UPDATE
+       LIMIT 1;
+    END IF;
+
+    IF v_item_id_alvo IS NOT NULL THEN
+      UPDATE public.itens
+         SET quantidade = quantidade + p_quantidade,
+             atualizado_em = now()
+       WHERE id = v_item_id_alvo;
+    ELSE
+      INSERT INTO public.itens (nome, quantidade, estoque_minimo, atualizado_em)
+      VALUES (v_orig.item_nome, p_quantidade, 2, now())
+      RETURNING id INTO v_item_id_alvo;
+    END IF;
+  END IF;
+
+  UPDATE public.movimentacoes
+     SET quantidade_devolvida = quantidade_devolvida + p_quantidade,
+         devolvido_em = now()
+   WHERE id = p_movimentacao_id;
+
+  SELECT CASE
+           WHEN coalesce(trim(ua.nome), '') <> '' THEN trim(ua.nome) || ' (' || ua.email || ')'
+           ELSE ua.email
+         END
+    INTO v_usuario_ti
+    FROM public.usuarios_autorizados ua
+   WHERE lower(trim(ua.email)) = lower(trim(coalesce(auth.jwt() ->> 'email', '')))
+   LIMIT 1;
+
+  v_usuario_ti := coalesce(v_usuario_ti, auth.jwt() ->> 'email');
+
+  INSERT INTO public.movimentacoes (
+    tipo,
+    item_id,
+    item_nome,
+    quantidade,
+    secretaria,
+    recebedor,
+    usuario_ti,
+    observacao,
+    movimentacao_origem_id,
+    condicao_devolucao,
+    retornou_estoque,
+    criado_em
+  )
+  VALUES (
+    'DEVOLUCAO',
+    coalesce(v_item_id_alvo, v_orig.item_id),
+    v_orig.item_nome,
+    p_quantidade,
+    v_orig.secretaria,
+    v_orig.recebedor,
+    v_usuario_ti,
+    nullif(trim(coalesce(p_observacao, '')), ''),
+    p_movimentacao_id,
+    p_condicao,
+    v_repor_final,
+    now()
+  )
+  RETURNING id INTO v_devolucao_id;
+
+  RETURN v_devolucao_id;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.registrar_devolucao(bigint, int, text, boolean, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.registrar_devolucao(bigint, int, text, boolean, text) TO authenticated;
 
 -- 3.2 Registrar Entrada / Novo Item (Upsert somando saldo + registro no histórico)
 CREATE OR REPLACE FUNCTION public.registrar_entrada(

@@ -18,6 +18,8 @@ import {
   ArrowRight,
   Receipt,
   Check,
+  CalendarClock,
+  Send,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { DadosComprovante, ItemEstoque, Movimentacao } from '@/types/estoque';
@@ -54,6 +56,15 @@ function formatarDataCurta(iso: string): string {
   }
 }
 
+function somarDiasIso(dias: number): string {
+  const data = new Date();
+  data.setDate(data.getDate() + dias);
+  const ano = data.getFullYear();
+  const mes = String(data.getMonth() + 1).padStart(2, '0');
+  const dia = String(data.getDate()).padStart(2, '0');
+  return `${ano}-${mes}-${dia}`;
+}
+
 export default function SaidaRapidaTab({
   itens,
   movimentacoesRecentes = [],
@@ -63,6 +74,8 @@ export default function SaidaRapidaTab({
   onIrParaHistorico,
   onAbrirComprovante,
 }: SaidaRapidaTabProps) {
+  const [modoEmprestimo, setModoEmprestimo] = useState(false);
+  const [previsaoDevolucao, setPrevisaoDevolucao] = useState<string>('');
   const [dropdownAberto, setDropdownAberto] = useState(false);
   const [buscaEquipamento, setBuscaEquipamento] = useState('');
   const [buscaLateral, setBuscaLateral] = useState('');
@@ -83,7 +96,6 @@ export default function SaidaRapidaTab({
     [itens, itemSelecionadoId]
   );
 
-  // Ajusta a quantidade caso o saldo do item selecionado mude
   useEffect(() => {
     if (itemSelecionado) {
       if (itemSelecionado.quantidade <= 0) {
@@ -95,7 +107,6 @@ export default function SaidaRapidaTab({
     }
   }, [itemSelecionado, quantidade]);
 
-  // Fecha o dropdown ao tocar fora
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
@@ -127,8 +138,11 @@ export default function SaidaRapidaTab({
     return itensOrdenados.filter((item) => item.nome.toLowerCase().includes(termo));
   }, [itensOrdenados, buscaLateral]);
 
-  const ultimasSaidas = useMemo(
-    () => movimentacoesRecentes.filter((m) => m.tipo === 'SAIDA').slice(0, 5),
+  const ultimasEntregas = useMemo(
+    () =>
+      movimentacoesRecentes
+        .filter((m) => m.tipo === 'SAIDA' || m.tipo === 'EMPRESTIMO')
+        .slice(0, 5),
     [movimentacoesRecentes]
   );
 
@@ -186,6 +200,9 @@ export default function SaidaRapidaTab({
     setEnviando(true);
 
     try {
+      const previsaoFinal =
+        modoEmprestimo && previsaoDevolucao.trim() ? previsaoDevolucao.trim() : null;
+
       const { data: protocoloId, error: rpcError } = await supabase.rpc('registrar_saida', {
         p_item_id: itemSelecionado.id,
         p_quantidade: quantidade,
@@ -193,6 +210,8 @@ export default function SaidaRapidaTab({
         p_recebedor: recebedor.trim(),
         p_usuario_ti: usuarioTiFormatado,
         p_observacao: observacao.trim() || null,
+        p_eh_emprestimo: modoEmprestimo,
+        p_previsao_devolucao: previsaoFinal,
       });
 
       if (rpcError) {
@@ -201,6 +220,7 @@ export default function SaidaRapidaTab({
 
       const novoComprovante: DadosComprovante = {
         id: Number(protocoloId),
+        tipo: modoEmprestimo ? 'EMPRESTIMO' : 'SAIDA',
         criado_em: new Date().toISOString(),
         item_nome: itemSelecionado.nome,
         quantidade,
@@ -208,15 +228,16 @@ export default function SaidaRapidaTab({
         recebedor: recebedor.trim(),
         usuario_ti: usuarioTiFormatado,
         observacao: observacao.trim() || null,
+        previsao_devolucao: previsaoFinal,
       };
 
-      // Limpa os campos para a próxima entrega
       setItemSelecionadoId('');
       setQuantidade(1);
       setSecretaria('');
       setModoOutraSecretaria(false);
       setRecebedor('');
       setObservacao('');
+      setPrevisaoDevolucao('');
 
       await onSaidaRegistrada(novoComprovante);
     } catch (err) {
@@ -234,15 +255,19 @@ export default function SaidaRapidaTab({
 
   return (
     <div className="lg:grid lg:grid-cols-12 lg:gap-6 lg:items-start space-y-4 lg:space-y-0">
-      {/* Coluna Principal: Formulário de Cessão / Saída Rápida */}
+      {/* Coluna Principal: Formulário de Cessão / Empréstimo */}
       <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 lg:p-6">
-        <div className="flex items-center justify-between mb-4 lg:mb-5">
+        <div className="flex items-center justify-between mb-4">
           <div>
             <h2 className="text-base lg:text-lg font-bold text-slate-900">
-              Nova Cessão / Saída Rápida
+              {modoEmprestimo
+                ? 'Novo Empréstimo Temporário'
+                : 'Nova Cessão / Saída Rápida'}
             </h2>
             <p className="text-xs text-slate-500">
-              Baixa imediata no estoque com emissão de comprovante digital
+              {modoEmprestimo
+                ? 'Para eventos, impressoras, fontes ou equipamentos que retornarão à TI'
+                : 'Baixa imediata no estoque com emissão de comprovante digital'}
             </p>
           </div>
           <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-100 shrink-0">
@@ -269,6 +294,35 @@ export default function SaidaRapidaTab({
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-5">
+            {/* Seletor de Modalidade: Cessão Normal vs. Empréstimo Temporário */}
+            <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-slate-100 border border-slate-200/80">
+              <button
+                type="button"
+                onClick={() => setModoEmprestimo(false)}
+                className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition ${
+                  !modoEmprestimo
+                    ? 'bg-white text-blue-700 shadow-sm ring-1 ring-slate-200'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Send className="w-4 h-4 shrink-0" />
+                <span>Saída / Cessão</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setModoEmprestimo(true)}
+                className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition ${
+                  modoEmprestimo
+                    ? 'bg-violet-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <CalendarClock className="w-4 h-4 shrink-0" />
+                <span>Empréstimo</span>
+              </button>
+            </div>
+
             {erro ? (
               <div className="rounded-xl bg-red-50 border border-red-200 p-3.5 flex items-start gap-2.5 text-xs text-red-700">
                 <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
@@ -276,7 +330,7 @@ export default function SaidaRapidaTab({
               </div>
             ) : null}
 
-            {/* No celular empilha (1 col); no computador divide Equipamento (7 cols) + Quantidade (5 cols) */}
+            {/* Equipamento + Quantidade */}
             <div className="space-y-5 md:space-y-0 md:grid md:grid-cols-12 md:gap-4 md:items-start">
               {/* 1. Dropdown com Busca do Equipamento */}
               <div ref={dropdownRef} className="relative md:col-span-7">
@@ -445,6 +499,60 @@ export default function SaidaRapidaTab({
               </div>
             </div>
 
+            {/* Campo extra quando for Empréstimo Temporário: Previsão de Devolução */}
+            {modoEmprestimo ? (
+              <div className="rounded-2xl border border-violet-200 bg-violet-50/60 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold uppercase tracking-wide text-violet-900 flex items-center gap-1.5">
+                    <CalendarClock className="w-3.5 h-3.5 text-violet-700" />
+                    Previsão de Devolução (Opcional)
+                  </label>
+                  {previsaoDevolucao ? (
+                    <button
+                      type="button"
+                      onClick={() => setPrevisaoDevolucao('')}
+                      className="text-[11px] font-semibold text-violet-700 hover:underline"
+                    >
+                      Limpar data
+                    </button>
+                  ) : null}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[
+                    { label: 'Hoje', dias: 0 },
+                    { label: 'Amanhã', dias: 1 },
+                    { label: '+3 dias', dias: 3 },
+                    { label: '+7 dias', dias: 7 },
+                  ].map((atalho) => {
+                    const valorData = somarDiasIso(atalho.dias);
+                    const selecionado = previsaoDevolucao === valorData;
+                    return (
+                      <button
+                        key={atalho.label}
+                        type="button"
+                        onClick={() => setPrevisaoDevolucao(valorData)}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition ${
+                          selecionado
+                            ? 'bg-violet-600 border-violet-600 text-white shadow-sm'
+                            : 'bg-white border-violet-200 text-violet-800 hover:bg-violet-100/70'
+                        }`}
+                      >
+                        {atalho.label}
+                      </button>
+                    );
+                  })}
+
+                  <input
+                    type="date"
+                    value={previsaoDevolucao}
+                    onChange={(e) => setPrevisaoDevolucao(e.target.value)}
+                    className="ml-auto rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:outline-none focus:border-violet-600"
+                  />
+                </div>
+              </div>
+            ) : null}
+
             {/* 3. Secretaria / Setor de Destino com Chips Rápidos + Opção Outro */}
             <div>
               <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600 mb-2">
@@ -480,7 +588,7 @@ export default function SaidaRapidaTab({
                       : 'bg-white border-dashed border-slate-300 text-slate-600 hover:bg-slate-50'
                   }`}
                 >
-                  + Outro Setor
+                  + Outro Setor / Evento
                 </button>
               </div>
 
@@ -496,7 +604,11 @@ export default function SaidaRapidaTab({
                       setModoOutraSecretaria(true);
                     }
                   }}
-                  placeholder="Selecione acima ou digite a secretaria/setor..."
+                  placeholder={
+                    modoEmprestimo
+                      ? 'Ex: Evento Saúde, Auditório, Secretaria...'
+                      : 'Selecione acima ou digite a secretaria/setor...'
+                  }
                   className="w-full rounded-xl border border-slate-300 bg-white pl-10 pr-3.5 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100"
                 />
               </div>
@@ -513,7 +625,7 @@ export default function SaidaRapidaTab({
                   type="text"
                   value={recebedor}
                   onChange={(e) => setRecebedor(e.target.value)}
-                  placeholder="Ex: Maria Souza (Matrícula / Cargo)"
+                  placeholder="Ex: Maria Souza (Matrícula / Cargo / Telefone)"
                   className="w-full rounded-xl border border-slate-300 bg-white pl-10 pr-3.5 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100"
                 />
               </div>
@@ -530,7 +642,11 @@ export default function SaidaRapidaTab({
                   rows={2}
                   value={observacao}
                   onChange={(e) => setObservacao(e.target.value)}
-                  placeholder="Ex: Patrimônio/Tombamento nº 04582, Nº de Série, Chamado #112..."
+                  placeholder={
+                    modoEmprestimo
+                      ? 'Ex: Empréstimo p/ evento no ginásio, acompanha cabo de força e USB...'
+                      : 'Ex: Patrimônio/Tombamento nº 04582, Nº de Série, Chamado #112...'
+                  }
                   className="w-full rounded-xl border border-slate-300 bg-white pl-10 pr-3.5 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100 resize-none"
                 />
               </div>
@@ -558,12 +674,25 @@ export default function SaidaRapidaTab({
             <button
               type="submit"
               disabled={enviando || !itemSelecionado}
-              className="w-full flex items-center justify-center gap-2.5 rounded-2xl bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white font-bold py-4 px-5 text-base shadow-lg shadow-blue-600/25 transition disabled:opacity-50 disabled:shadow-none disabled:cursor-not-allowed"
+              className={`w-full flex items-center justify-center gap-2.5 rounded-2xl active:scale-[0.99] text-white font-bold py-4 px-5 text-base shadow-lg transition disabled:opacity-50 disabled:shadow-none disabled:cursor-not-allowed ${
+                modoEmprestimo
+                  ? 'bg-violet-600 hover:bg-violet-700 shadow-violet-600/25'
+                  : 'bg-blue-600 hover:bg-blue-700 shadow-blue-600/25'
+              }`}
             >
               {enviando ? (
                 <>
                   <Loader2 className="w-5 h-5 animate-spin" />
-                  <span>Registrando Saída...</span>
+                  <span>
+                    {modoEmprestimo
+                      ? 'Registrando Empréstimo...'
+                      : 'Registrando Saída...'}
+                  </span>
+                </>
+              ) : modoEmprestimo ? (
+                <>
+                  <CalendarClock className="w-5 h-5" />
+                  <span>Confirmar Empréstimo e Gerar Termo</span>
                 </>
               ) : (
                 <>
@@ -670,7 +799,7 @@ export default function SaidaRapidaTab({
           )}
         </div>
 
-        {/* Card 2: Últimas Saídas / Comprovantes Recentes */}
+        {/* Card 2: Últimas Saídas / Empréstimos Recentes */}
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
           <div className="flex items-center justify-between gap-2 mb-3">
             <div className="flex items-center gap-2">
@@ -691,58 +820,68 @@ export default function SaidaRapidaTab({
             ) : null}
           </div>
 
-          {ultimasSaidas.length === 0 ? (
+          {ultimasEntregas.length === 0 ? (
             <p className="text-xs text-slate-400 py-4 text-center border border-dashed border-slate-200 rounded-xl">
               Nenhuma entrega registrada ainda.
             </p>
           ) : (
             <div className="divide-y divide-slate-100">
-              {ultimasSaidas.map((mov) => (
-                <div
-                  key={mov.id}
-                  className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[11px] font-mono font-bold text-slate-400">
-                        #{String(mov.id).padStart(4, '0')}
-                      </span>
-                      <span className="text-xs font-semibold text-slate-900 truncate">
-                        {mov.item_nome}
-                      </span>
-                      <span className="text-[11px] font-bold text-blue-700 shrink-0">
-                        ({mov.quantidade}x)
-                      </span>
+              {ultimasEntregas.map((mov) => {
+                const ehEmp = mov.tipo === 'EMPRESTIMO';
+                return (
+                  <div
+                    key={mov.id}
+                    className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[11px] font-mono font-bold text-slate-400">
+                          #{String(mov.id).padStart(4, '0')}
+                        </span>
+                        {ehEmp ? (
+                          <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-violet-100 text-violet-800 shrink-0">
+                            EMP
+                          </span>
+                        ) : null}
+                        <span className="text-xs font-semibold text-slate-900 truncate">
+                          {mov.item_nome}
+                        </span>
+                        <span className="text-[11px] font-bold text-blue-700 shrink-0">
+                          ({mov.quantidade}x)
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                        {mov.secretaria || '—'} • {mov.recebedor || '—'} •{' '}
+                        {formatarDataCurta(mov.criado_em)}
+                      </p>
                     </div>
-                    <p className="text-[11px] text-slate-500 truncate mt-0.5">
-                      {mov.secretaria || '—'} • {mov.recebedor || '—'} •{' '}
-                      {formatarDataCurta(mov.criado_em)}
-                    </p>
-                  </div>
 
-                  {onAbrirComprovante ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onAbrirComprovante({
-                          id: mov.id,
-                          criado_em: mov.criado_em,
-                          item_nome: mov.item_nome,
-                          quantidade: mov.quantidade,
-                          secretaria: mov.secretaria || 'Não informada',
-                          recebedor: mov.recebedor || 'Não informado',
-                          usuario_ti: mov.usuario_ti || 'Equipe de TI',
-                          observacao: mov.observacao,
-                        })
-                      }
-                      className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-200 hover:text-blue-700 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition"
-                    >
-                      <Receipt className="w-3 h-3" />
-                      <span>Nota</span>
-                    </button>
-                  ) : null}
-                </div>
-              ))}
+                    {onAbrirComprovante ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onAbrirComprovante({
+                            id: mov.id,
+                            tipo: ehEmp ? 'EMPRESTIMO' : 'SAIDA',
+                            criado_em: mov.criado_em,
+                            item_nome: mov.item_nome,
+                            quantidade: mov.quantidade,
+                            secretaria: mov.secretaria || 'Não informada',
+                            recebedor: mov.recebedor || 'Não informado',
+                            usuario_ti: mov.usuario_ti || 'Equipe de TI',
+                            observacao: mov.observacao,
+                            previsao_devolucao: mov.previsao_devolucao,
+                          })
+                        }
+                        className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-200 hover:text-blue-700 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition"
+                      >
+                        <Receipt className="w-3 h-3" />
+                        <span>Nota</span>
+                      </button>
+                    ) : null}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

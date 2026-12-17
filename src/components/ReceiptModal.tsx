@@ -24,23 +24,62 @@ function formatarDataHoraCompleta(iso: string): string {
   }
 }
 
+function formatarDataSimples(dataIso?: string | null): string | null {
+  if (!dataIso) return null;
+  const partes = dataIso.split('-');
+  if (partes.length === 3) {
+    return `${partes[2]}/${partes[1]}/${partes[0]}`;
+  }
+  return dataIso;
+}
+
 export default function ReceiptModal({ comprovante, onClose }: ReceiptModalProps) {
   if (!comprovante) return null;
 
+  const tipoDoc = comprovante.tipo ?? 'SAIDA';
+  const ehEmprestimo = tipoDoc === 'EMPRESTIMO';
+  const ehDevolucao = tipoDoc === 'DEVOLUCAO';
+
   const protocoloFormatado = `#${String(comprovante.id).padStart(5, '0')}`;
+  const protocoloOrigemFormatado = comprovante.movimentacao_origem_id
+    ? `#${String(comprovante.movimentacao_origem_id).padStart(5, '0')}`
+    : null;
   const dataHoraFormatada = formatarDataHoraCompleta(comprovante.criado_em);
+  const previsaoFormatada = formatarDataSimples(comprovante.previsao_devolucao);
+
+  const condicaoTexto =
+    comprovante.condicao_devolucao === 'COM_DEFEITO'
+      ? 'Com defeito / avaria'
+      : 'Em boas condições';
 
   const handleEnviarWhatsApp = () => {
+    const tituloWhats = ehDevolucao
+      ? '*COMPROVANTE DE DEVOLUÇÃO DE EQUIPAMENTO - TI*'
+      : ehEmprestimo
+      ? '*TERMO DE EMPRÉSTIMO TEMPORÁRIO - TI*'
+      : '*COMPROVANTE DE ENTREGA DE EQUIPAMENTO - TI*';
+
     const linhas = [
-      '*COMPROVANTE DE ENTREGA DE EQUIPAMENTO - TI*',
+      tituloWhats,
       '----------------------------------------',
       `*Protocolo:* ${protocoloFormatado}`,
+      ...(ehDevolucao && protocoloOrigemFormatado
+        ? [`*Ref. Protocolo Original:* ${protocoloOrigemFormatado}`]
+        : []),
       `*Data/Hora:* ${dataHoraFormatada}`,
       `*Equipamento:* ${comprovante.item_nome}`,
       `*Quantidade:* ${comprovante.quantidade} unid.`,
-      `*Secretaria/Destino:* ${comprovante.secretaria}`,
-      `*Recebedor:* ${comprovante.recebedor}`,
-      `*Entregue por (TI):* ${comprovante.usuario_ti}`,
+      `*Secretaria/Setor:* ${comprovante.secretaria}`,
+      ehDevolucao
+        ? `*Devolvido por:* ${comprovante.recebedor}`
+        : `*Recebedor:* ${comprovante.recebedor}`,
+      ehDevolucao
+        ? `*Recebido na TI por:* ${comprovante.usuario_ti}`
+        : `*Entregue por (TI):* ${comprovante.usuario_ti}`,
+      ...(ehEmprestimo && previsaoFormatada
+        ? [`*Previsão de Devolução:* ${previsaoFormatada}`]
+        : []),
+      ...(ehDevolucao ? [`*Condição na Devolução:* ${condicaoTexto}`] : []),
       comprovante.observacao
         ? `*Observação:* ${comprovante.observacao}`
         : '*Observação:* —',
@@ -56,13 +95,36 @@ export default function ReceiptModal({ comprovante, onClose }: ReceiptModalProps
     window.print();
   };
 
+  const badgeTopo = ehDevolucao
+    ? {
+        texto: 'Comprovante de Devolução',
+        classe: 'text-teal-800 bg-teal-100',
+      }
+    : ehEmprestimo
+    ? {
+        texto: 'Termo de Empréstimo Emitido',
+        classe: 'text-violet-800 bg-violet-100',
+      }
+    : {
+        texto: 'Nota de Entrega Emitida',
+        classe: 'text-emerald-700 bg-emerald-100',
+      };
+
+  const tituloPrincipal = ehDevolucao
+    ? 'COMPROVANTE DE DEVOLUÇÃO DE EQUIPAMENTO'
+    : ehEmprestimo
+    ? 'TERMO DE EMPRÉSTIMO TEMPORÁRIO DE EQUIPAMENTO'
+    : 'TERMO DE ENTREGA / CESSÃO DE EQUIPAMENTO';
+
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/70 backdrop-blur-sm p-0 sm:p-4 overflow-y-auto print-receipt-root">
       <div className="w-full sm:max-w-lg bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl border border-slate-200 max-h-[94vh] overflow-y-auto flex flex-col print-receipt-card">
         {/* Barra Superior do Modal (oculta na impressão) */}
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-100 bg-slate-50 no-print">
-          <span className="text-xs font-bold uppercase tracking-wider text-emerald-700 bg-emerald-100 px-2.5 py-1 rounded-full">
-            Nota de Entrega Emitida
+          <span
+            className={`text-xs font-bold uppercase tracking-wider px-2.5 py-1 rounded-full ${badgeTopo.classe}`}
+          >
+            {badgeTopo.texto}
           </span>
           <button
             type="button"
@@ -87,7 +149,7 @@ export default function ReceiptModal({ comprovante, onClose }: ReceiptModalProps
                   Administração Pública • Setor de Tecnologia da Informação
                 </p>
                 <h2 className="text-base sm:text-lg font-extrabold text-slate-900 leading-snug mt-0.5">
-                  TERMO DE ENTREGA / CESSÃO DE EQUIPAMENTO
+                  {tituloPrincipal}
                 </h2>
               </div>
             </div>
@@ -107,10 +169,14 @@ export default function ReceiptModal({ comprovante, onClose }: ReceiptModalProps
             <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
               <div className="p-3">
                 <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                  Protocolo de Saída
+                  {ehDevolucao && protocoloOrigemFormatado
+                    ? 'Protocolo / Ref. Origem'
+                    : 'Protocolo'}
                 </span>
                 <span className="font-mono font-bold text-slate-900">
-                  {protocoloFormatado}
+                  {ehDevolucao && protocoloOrigemFormatado
+                    ? `${protocoloFormatado} (Ref. ${protocoloOrigemFormatado})`
+                    : protocoloFormatado}
                 </span>
               </div>
               <div className="p-3">
@@ -124,7 +190,11 @@ export default function ReceiptModal({ comprovante, onClose }: ReceiptModalProps
             <div className="grid grid-cols-3 divide-x divide-slate-200 bg-slate-50/70">
               <div className="col-span-2 p-3">
                 <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                  Equipamento / Material Entregue
+                  {ehDevolucao
+                    ? 'Equipamento / Material Devolvido'
+                    : ehEmprestimo
+                    ? 'Equipamento / Material Emprestado'
+                    : 'Equipamento / Material Entregue'}
                 </span>
                 <span className="text-base font-extrabold text-slate-900">
                   {comprovante.item_nome}
@@ -140,30 +210,64 @@ export default function ReceiptModal({ comprovante, onClose }: ReceiptModalProps
               </div>
             </div>
 
+            {ehEmprestimo && previsaoFormatada ? (
+              <div className="p-3 bg-violet-50/50">
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-violet-700">
+                  Data Prevista para Devolução
+                </span>
+                <span className="font-extrabold text-violet-950">
+                  {previsaoFormatada}
+                </span>
+              </div>
+            ) : null}
+
+            {ehDevolucao ? (
+              <div className="p-3">
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  Condição do Equipamento na Devolução
+                </span>
+                <span
+                  className={`font-extrabold ${
+                    comprovante.condicao_devolucao === 'COM_DEFEITO'
+                      ? 'text-red-700'
+                      : 'text-emerald-700'
+                  }`}
+                >
+                  {condicaoTexto}
+                </span>
+              </div>
+            ) : null}
+
             <div className="p-3">
               <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                Secretaria / Setor de Destino
+                Secretaria / Setor
               </span>
               <span className="font-bold text-slate-900">{comprovante.secretaria}</span>
             </div>
 
             <div className="p-3">
               <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                Recebedor (Servidor Responsável)
+                {ehDevolucao
+                  ? 'Servidor / Responsável pela Devolução'
+                  : 'Recebedor (Servidor Responsável)'}
               </span>
               <span className="font-bold text-slate-900">{comprovante.recebedor}</span>
             </div>
 
             <div className="p-3">
               <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                Entregue por (Técnico TI)
+                {ehDevolucao
+                  ? 'Recebido na TI por (Técnico)'
+                  : 'Entregue por (Técnico TI)'}
               </span>
               <span className="font-medium text-slate-800">{comprovante.usuario_ti}</span>
             </div>
 
             <div className="p-3">
               <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                Observação / Patrimônio / Tombamento
+                {ehDevolucao
+                  ? 'Detalhes / Observação da Devolução'
+                  : 'Observação / Patrimônio / Tombamento'}
               </span>
               <span className="text-slate-800 whitespace-pre-wrap">
                 {comprovante.observacao || '—'}
@@ -174,9 +278,11 @@ export default function ReceiptModal({ comprovante, onClose }: ReceiptModalProps
           {/* Declaração e Linha para Assinatura Física */}
           <div className="pt-2 space-y-8">
             <p className="text-[11px] text-slate-600 leading-relaxed text-justify">
-              Declaro ter recebido do Setor de Tecnologia da Informação o(s) equipamento(s) /
-              material(is) discriminado(s) acima, em perfeitas condições de uso, para
-              atendimento às demandas da secretaria/setor informado.
+              {ehDevolucao
+                ? 'Certificamos a devolução ao Setor de Tecnologia da Informação do(s) equipamento(s) / material(is) discriminado(s) acima, nas condições registradas neste comprovante.'
+                : ehEmprestimo
+                ? 'Declaro ter recebido por EMPRÉSTIMO TEMPORÁRIO do Setor de Tecnologia da Informação o(s) equipamento(s) discriminado(s) acima, em perfeitas condições de uso, comprometendo-me a zelar por sua guarda e restituí-lo(s) ao término da atividade/evento.'
+                : 'Declaro ter recebido do Setor de Tecnologia da Informação o(s) equipamento(s) / material(is) discriminado(s) acima, em perfeitas condições de uso, para atendimento às demandas da secretaria/setor informado.'}
             </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-8 pt-6">
@@ -186,7 +292,9 @@ export default function ReceiptModal({ comprovante, onClose }: ReceiptModalProps
                     {comprovante.recebedor}
                   </p>
                   <p className="text-[10px] uppercase tracking-wider text-slate-500">
-                    Assinatura do Recebedor
+                    {ehDevolucao
+                      ? 'Assinatura de Quem Devolveu'
+                      : 'Assinatura do Recebedor'}
                   </p>
                 </div>
               </div>
@@ -197,7 +305,9 @@ export default function ReceiptModal({ comprovante, onClose }: ReceiptModalProps
                     {comprovante.usuario_ti}
                   </p>
                   <p className="text-[10px] uppercase tracking-wider text-slate-500">
-                    Responsável pela Entrega (TI)
+                    {ehDevolucao
+                      ? 'Recebido por (Equipe TI)'
+                      : 'Responsável pela Entrega (TI)'}
                   </p>
                 </div>
               </div>

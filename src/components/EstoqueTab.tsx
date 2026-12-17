@@ -11,19 +11,22 @@ import {
   XCircle,
   Pencil,
   Trash2,
+  CalendarClock,
 } from 'lucide-react';
-import { ItemEstoque } from '@/types/estoque';
+import { ItemEstoque, Movimentacao } from '@/types/estoque';
 import NovaEntradaModal from './NovaEntradaModal';
 import EditarItemModal from './EditarItemModal';
 import ExcluirItemModal from './ExcluirItemModal';
 
 interface EstoqueTabProps {
   itens: ItemEstoque[];
+  movimentacoes?: Movimentacao[];
   onEstoqueAtualizado: () => Promise<void>;
 }
 
 export default function EstoqueTab({
   itens,
+  movimentacoes = [],
   onEstoqueAtualizado,
 }: EstoqueTabProps) {
   const [busca, setBusca] = useState('');
@@ -32,6 +35,18 @@ export default function EstoqueTab({
   const [itemParaRepor, setItemParaRepor] = useState<ItemEstoque | null>(null);
   const [itemParaEditar, setItemParaEditar] = useState<ItemEstoque | null>(null);
   const [itemParaExcluir, setItemParaExcluir] = useState<ItemEstoque | null>(null);
+
+  const emprestadosPorItem = useMemo(() => {
+    const mapa = new Map<string, number>();
+    for (const mov of movimentacoes) {
+      if (mov.tipo !== 'EMPRESTIMO') continue;
+      const pendente = mov.quantidade - (mov.quantidade_devolvida ?? 0);
+      if (pendente <= 0) continue;
+      const chave = mov.item_id ?? `nome:${mov.item_nome.trim().toLowerCase()}`;
+      mapa.set(chave, (mapa.get(chave) ?? 0) + pendente);
+    }
+    return mapa;
+  }, [movimentacoes]);
 
   const resumo = useMemo(() => {
     const totalTipos = itens.length;
@@ -175,6 +190,9 @@ export default function EstoqueTab({
           {itensFiltrados.map((item) => {
             const esgotado = item.quantidade === 0;
             const estoqueBaixo = !esgotado && item.quantidade <= item.estoque_minimo;
+            const qtdEmprestada =
+              (emprestadosPorItem.get(item.id) ?? 0) +
+              (emprestadosPorItem.get(`nome:${item.nome.trim().toLowerCase()}`) ?? 0);
 
             return (
               <div
@@ -212,6 +230,13 @@ export default function EstoqueTab({
                         <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
                           <CheckCircle2 className="w-3 h-3" />
                           Regular
+                        </span>
+                      ) : null}
+
+                      {qtdEmprestada > 0 ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-violet-100 text-violet-800 border border-violet-200">
+                          <CalendarClock className="w-3 h-3" />
+                          {qtdEmprestada} emprestado(s)
                         </span>
                       ) : null}
                     </div>
