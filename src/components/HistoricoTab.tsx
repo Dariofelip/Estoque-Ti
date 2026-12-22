@@ -169,6 +169,9 @@ export default function HistoricoTab({
       if (!termo) return true;
 
       const protocoloMatch = `#${mov.id}`.includes(termo) || String(mov.id) === termo;
+      const loteMatch = mov.lote_id
+        ? `#${mov.lote_id}`.includes(termo) || String(mov.lote_id) === termo
+        : false;
       const origemMatch = mov.movimentacao_origem_id
         ? `#${mov.movimentacao_origem_id}`.includes(termo) ||
           String(mov.movimentacao_origem_id) === termo
@@ -181,6 +184,7 @@ export default function HistoricoTab({
 
       return (
         protocoloMatch ||
+        loteMatch ||
         origemMatch ||
         itemMatch ||
         secMatch ||
@@ -209,17 +213,49 @@ export default function HistoricoTab({
   const handleAbrirNota = (mov: Movimentacao) => {
     if (!possuiComprovante(mov)) return;
 
+    const tipoComprovante =
+      mov.tipo === 'EMPRESTIMO'
+        ? 'EMPRESTIMO'
+        : mov.tipo === 'DEVOLUCAO'
+        ? 'DEVOLUCAO'
+        : 'SAIDA';
+
+    if (mov.lote_id && (mov.tipo === 'SAIDA' || mov.tipo === 'EMPRESTIMO')) {
+      const irmaosLote = movimentacoes
+        .filter((m) => m.lote_id === mov.lote_id && m.tipo === mov.tipo)
+        .sort((a, b) => a.id - b.id);
+
+      if (irmaosLote.length > 1) {
+        const listaItens = irmaosLote.map((m) => ({
+          item_nome: m.item_nome,
+          quantidade: m.quantidade,
+        }));
+        const totalUnid = listaItens.reduce((acc, i) => acc + i.quantidade, 0);
+
+        onAbrirComprovante({
+          id: mov.lote_id,
+          tipo: tipoComprovante,
+          criado_em: irmaosLote[0].criado_em,
+          item_nome: `${listaItens.length} itens`,
+          quantidade: totalUnid,
+          itens: listaItens,
+          secretaria: mov.secretaria || 'Não informada',
+          recebedor: mov.recebedor || 'Não informado',
+          usuario_ti: mov.usuario_ti || 'Equipe de TI',
+          observacao: mov.observacao,
+          previsao_devolucao: mov.previsao_devolucao,
+        });
+        return;
+      }
+    }
+
     onAbrirComprovante({
       id: mov.id,
-      tipo:
-        mov.tipo === 'EMPRESTIMO'
-          ? 'EMPRESTIMO'
-          : mov.tipo === 'DEVOLUCAO'
-          ? 'DEVOLUCAO'
-          : 'SAIDA',
+      tipo: tipoComprovante,
       criado_em: mov.criado_em,
       item_nome: mov.item_nome,
       quantidade: mov.quantidade,
+      itens: [{ item_nome: mov.item_nome, quantidade: mov.quantidade }],
       secretaria: mov.secretaria || 'Não informada',
       recebedor: mov.recebedor || 'Não informado',
       usuario_ti: mov.usuario_ti || 'Equipe de TI',
@@ -409,6 +445,12 @@ export default function HistoricoTab({
                         #{String(mov.id).padStart(4, '0')}
                       </span>
 
+                      {mov.lote_id ? (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                          Nota #{String(mov.lote_id).padStart(4, '0')}
+                        </span>
+                      ) : null}
+
                       {mov.tipo === 'DEVOLUCAO' && mov.movimentacao_origem_id ? (
                         <span className="text-[10px] font-mono font-semibold text-slate-400">
                           (Ref. #{String(mov.movimentacao_origem_id).padStart(4, '0')})
@@ -547,6 +589,11 @@ export default function HistoricoTab({
                           <span className="font-mono font-bold text-slate-700 block">
                             #{String(mov.id).padStart(4, '0')}
                           </span>
+                          {mov.lote_id ? (
+                            <span className="text-[10px] font-mono font-semibold text-blue-600 block">
+                              Nota #{String(mov.lote_id).padStart(4, '0')}
+                            </span>
+                          ) : null}
                           {mov.tipo === 'DEVOLUCAO' && mov.movimentacao_origem_id ? (
                             <span className="text-[10px] font-mono text-slate-400 block">
                               Ref. #{String(mov.movimentacao_origem_id).padStart(4, '0')}

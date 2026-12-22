@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { X, Printer, MessageCircle, MonitorCheck } from 'lucide-react';
-import { DadosComprovante } from '@/types/estoque';
+import { DadosComprovante, ItemComprovante } from '@/types/estoque';
 
 interface ReceiptModalProps {
   comprovante: DadosComprovante | null;
@@ -40,6 +40,14 @@ export default function ReceiptModal({ comprovante, onClose }: ReceiptModalProps
   const ehEmprestimo = tipoDoc === 'EMPRESTIMO';
   const ehDevolucao = tipoDoc === 'DEVOLUCAO';
 
+  const listaItens: ItemComprovante[] =
+    comprovante.itens && comprovante.itens.length > 0
+      ? comprovante.itens
+      : [{ item_nome: comprovante.item_nome, quantidade: comprovante.quantidade }];
+
+  const multiplosItens = listaItens.length > 1;
+  const totalUnidades = listaItens.reduce((acc, i) => acc + i.quantidade, 0);
+
   const protocoloFormatado = `#${String(comprovante.id).padStart(5, '0')}`;
   const protocoloOrigemFormatado = comprovante.movimentacao_origem_id
     ? `#${String(comprovante.movimentacao_origem_id).padStart(5, '0')}`
@@ -59,6 +67,16 @@ export default function ReceiptModal({ comprovante, onClose }: ReceiptModalProps
       ? '*TERMO DE EMPRÉSTIMO TEMPORÁRIO - TI*'
       : '*COMPROVANTE DE ENTREGA DE EQUIPAMENTO - TI*';
 
+    const blocoItens = multiplosItens
+      ? [
+          `*Itens (${listaItens.length} tipos / ${totalUnidades} unid.):*`,
+          ...listaItens.map((i) => `• ${i.quantidade}x ${i.item_nome}`),
+        ]
+      : [
+          `*Equipamento:* ${listaItens[0].item_nome}`,
+          `*Quantidade:* ${listaItens[0].quantidade} unid.`,
+        ];
+
     const linhas = [
       tituloWhats,
       '----------------------------------------',
@@ -67,8 +85,7 @@ export default function ReceiptModal({ comprovante, onClose }: ReceiptModalProps
         ? [`*Ref. Protocolo Original:* ${protocoloOrigemFormatado}`]
         : []),
       `*Data/Hora:* ${dataHoraFormatada}`,
-      `*Equipamento:* ${comprovante.item_nome}`,
-      `*Quantidade:* ${comprovante.quantidade} unid.`,
+      ...blocoItens,
       `*Secretaria/Setor:* ${comprovante.secretaria}`,
       ehDevolucao
         ? `*Devolvido por:* ${comprovante.recebedor}`
@@ -187,28 +204,69 @@ export default function ReceiptModal({ comprovante, onClose }: ReceiptModalProps
               </div>
             </div>
 
-            <div className="grid grid-cols-3 divide-x divide-slate-200 bg-slate-50/70">
-              <div className="col-span-2 p-3">
-                <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                  {ehDevolucao
-                    ? 'Equipamento / Material Devolvido'
-                    : ehEmprestimo
-                    ? 'Equipamento / Material Emprestado'
-                    : 'Equipamento / Material Entregue'}
-                </span>
-                <span className="text-base font-extrabold text-slate-900">
-                  {comprovante.item_nome}
-                </span>
+            {/* Bloco de Equipamento Único ou Lista de Múltiplos Equipamentos */}
+            {multiplosItens ? (
+              <div className="bg-slate-50/70">
+                <div className="px-3 py-2 border-b border-slate-200 flex items-center justify-between">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    {ehEmprestimo
+                      ? `Equipamentos Emprestados (${listaItens.length} itens)`
+                      : `Equipamentos / Materiais Entregues (${listaItens.length} itens)`}
+                  </span>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    Qtd.
+                  </span>
+                </div>
+
+                <div className="divide-y divide-slate-200/80">
+                  {listaItens.map((item, idx) => (
+                    <div
+                      key={`${item.item_nome}-${idx}`}
+                      className="px-3 py-2.5 flex items-center justify-between gap-3"
+                    >
+                      <span className="font-bold text-slate-900 text-sm">
+                        {idx + 1}. {item.item_nome}
+                      </span>
+                      <span className="font-extrabold text-slate-900 shrink-0">
+                        {item.quantidade} un.
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="px-3 py-2 bg-slate-100/80 border-t border-slate-200 flex items-center justify-between text-xs">
+                  <span className="font-semibold text-slate-600">
+                    Total de volumes/unidades
+                  </span>
+                  <span className="font-extrabold text-slate-900">
+                    {totalUnidades} un.
+                  </span>
+                </div>
               </div>
-              <div className="p-3 text-center">
-                <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                  Quantidade
-                </span>
-                <span className="text-lg font-extrabold text-slate-900">
-                  {comprovante.quantidade} un.
-                </span>
+            ) : (
+              <div className="grid grid-cols-3 divide-x divide-slate-200 bg-slate-50/70">
+                <div className="col-span-2 p-3">
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    {ehDevolucao
+                      ? 'Equipamento / Material Devolvido'
+                      : ehEmprestimo
+                      ? 'Equipamento / Material Emprestado'
+                      : 'Equipamento / Material Entregue'}
+                  </span>
+                  <span className="text-base font-extrabold text-slate-900">
+                    {listaItens[0].item_nome}
+                  </span>
+                </div>
+                <div className="p-3 text-center">
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    Quantidade
+                  </span>
+                  <span className="text-lg font-extrabold text-slate-900">
+                    {listaItens[0].quantidade} un.
+                  </span>
+                </div>
               </div>
-            </div>
+            )}
 
             {ehEmprestimo && previsaoFormatada ? (
               <div className="p-3 bg-violet-50/50">

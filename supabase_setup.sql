@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS public.movimentacoes (
   movimentacao_origem_id bigint REFERENCES public.movimentacoes(id) ON DELETE SET NULL,
   condicao_devolucao text,
   retornou_estoque boolean,
+  lote_id bigint REFERENCES public.movimentacoes(id) ON DELETE SET NULL,
   criado_em timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT movimentacoes_tipo_check
     CHECK (tipo IN ('ENTRADA', 'SAIDA', 'EMPRESTIMO', 'DEVOLUCAO', 'EDICAO', 'EXCLUSAO')),
@@ -75,7 +76,8 @@ ALTER TABLE public.movimentacoes
   ADD COLUMN IF NOT EXISTS devolvido_em timestamptz,
   ADD COLUMN IF NOT EXISTS movimentacao_origem_id bigint REFERENCES public.movimentacoes(id) ON DELETE SET NULL,
   ADD COLUMN IF NOT EXISTS condicao_devolucao text,
-  ADD COLUMN IF NOT EXISTS retornou_estoque boolean;
+  ADD COLUMN IF NOT EXISTS retornou_estoque boolean,
+  ADD COLUMN IF NOT EXISTS lote_id bigint REFERENCES public.movimentacoes(id) ON DELETE SET NULL;
 
 -- Atualiza constraints caso a tabela tenha sido criada por versão anterior
 ALTER TABLE public.movimentacoes
@@ -98,6 +100,7 @@ ALTER TABLE public.movimentacoes
     CHECK (condicao_devolucao IS NULL OR condicao_devolucao IN ('BOAS_CONDICOES', 'COM_DEFEITO'));
 
 CREATE INDEX IF NOT EXISTS idx_movimentacoes_origem_id ON public.movimentacoes (movimentacao_origem_id);
+CREATE INDEX IF NOT EXISTS idx_movimentacoes_lote_id ON public.movimentacoes (lote_id);
 
 -- Índices para consultas rápidas e cobertura de chave estrangeira
 CREATE INDEX IF NOT EXISTS idx_itens_nome ON public.itens (nome);
@@ -364,6 +367,146 @@ $$;
 
 REVOKE ALL ON FUNCTION public.registrar_saida(uuid, int, text, text, text, text, boolean, date) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.registrar_saida(uuid, int, text, text, text, text, boolean, date) TO authenticated;
+
+-- 3.1a-lote Registrar Saída ou Empréstimo com Múltiplos Itens Diferentes na mesma Nota
+CREATE OR REPLACE FUNCTION public.registrar_saida_lote(
+  p_itens jsonb,
+  p_secretaria text,
+  p_recebedor text,
+  p_usuario_ti text,
+  p_observacao text DEFAULT NULL,
+  p_eh_emprestimo boolean DEFAULT false,
+  p_previsao_devolucao date DEFAULT NULL
+)
+RETURNS bigint
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = ''
+AS $$
+DECLARE
+  v_usuario_ti_final text;
+  v_tipo text;
+  v_agora timestamptz := now();
+  v_qtd_distintos int;
+  v_primeiro_id bigint := NULL;
+  v_novo_id bigint;
+  v_item_nome text;
+  v_saldo_atual int4;
+  r record;
+BEGIN
+  IF NOT private.usuario_ti_autorizado() THEN
+    RAISE EXCEPTION 'Acesso negado: usuário não autorizado na equipe de TI.';
+  END IF;
+
+  IF p_itens IS NULL OR jsonb_typeof(p_itens) <> 'array' OR jsonb_array_length(p_itens) = 0 THEN
+    RAISE EXCEPTION 'Selecione pelo menos um equipamento para registrar a saída.';
+  END IF;
+
+  IF coalesce(trim(p_secretaria), '') = '' THEN
+    RAISE EXCEPTION 'Informe a Secretaria ou Setor de destino.';
+  END IF;
+
+  IF coalesce(trim(p_recebedor), '') = '' THEN
+    RAISE EXCEPTION 'Informe o nome do servidor/recebedor.';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+      FROM jsonb_array_elements(p_itens) AS elem
+     WHERE coalesce(elem ->> 'item_id', '') = ''
+        OR coalesce((elem ->> 'quantidade')::int, 0) <= 0
+  ) THEN
+    RAISE EXCEPTION 'Todos os itens selecionados devem ter quantidade maior que zero.';
+  END IF;
+
+  SELECT count(DISTINCT (elem ->> 'item_id')::uuid)
+    INTO v_qtd_distintos
+    FROM jsonb_array_elements(p_itens) AS elem;
+
+  PERFORM 1
+     FROM public.itens i
+    WHERE i.id IN (
+      SELECT DISTINCT (elem ->> 'item_id')::uuid
+        FROM jsonb_array_elements(p_itens) AS elem
+    )
+    ORDER BY i.id
+      FOR UPDATE;
+
+  v_usuario_ti_final := coalesce(nullif(trim(p_usuario_ti), ''), auth.jwt() ->> 'email');
+  v_tipo := CASE WHEN coalesce(p_eh_emprestimo, false) THEN 'EMPRESTIMO' ELSE 'SAIDA' END;
+
+  FOR r IN
+    SELECT
+      (elem ->> 'item_id')::uuid AS item_id,
+      sum((elem ->> 'quantidade')::int)::int AS total_qtd,
+      min(ord) AS primeira_ordem
+    FROM jsonb_array_elements(p_itens) WITH ORDINALITY AS t(elem, ord)
+    GROUP BY (elem ->> 'item_id')::uuid
+    ORDER BY min(ord)
+  LOOP
+    SELECT nome, quantidade
+      INTO v_item_nome, v_saldo_atual
+      FROM public.itens
+     WHERE id = r.item_id;
+
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'Um dos equipamentos selecionados não foi encontrado no estoque.';
+    END IF;
+
+    IF v_saldo_atual < r.total_qtd THEN
+      RAISE EXCEPTION 'Saldo insuficiente para "%". Disponível: %, Solicitado: %.',
+        v_item_nome, v_saldo_atual, r.total_qtd;
+    END IF;
+
+    UPDATE public.itens
+       SET quantidade = quantidade - r.total_qtd,
+           atualizado_em = v_agora
+     WHERE id = r.item_id;
+
+    INSERT INTO public.movimentacoes (
+      tipo,
+      item_id,
+      item_nome,
+      quantidade,
+      secretaria,
+      recebedor,
+      usuario_ti,
+      observacao,
+      previsao_devolucao,
+      lote_id,
+      criado_em
+    )
+    VALUES (
+      v_tipo,
+      r.item_id,
+      v_item_nome,
+      r.total_qtd,
+      trim(p_secretaria),
+      trim(p_recebedor),
+      v_usuario_ti_final,
+      nullif(trim(coalesce(p_observacao, '')), ''),
+      CASE WHEN coalesce(p_eh_emprestimo, false) THEN p_previsao_devolucao ELSE NULL END,
+      v_primeiro_id,
+      v_agora
+    )
+    RETURNING id INTO v_novo_id;
+
+    IF v_primeiro_id IS NULL THEN
+      v_primeiro_id := v_novo_id;
+      IF v_qtd_distintos > 1 THEN
+        UPDATE public.movimentacoes
+           SET lote_id = v_primeiro_id
+         WHERE id = v_primeiro_id;
+      END IF;
+    END IF;
+  END LOOP;
+
+  RETURN v_primeiro_id;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.registrar_saida_lote(jsonb, text, text, text, text, boolean, date) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.registrar_saida_lote(jsonb, text, text, text, text, boolean, date) TO authenticated;
 
 -- 3.1b Registrar Devolução de Empréstimo ou Saída Normal (com condição e observação opcional)
 CREATE OR REPLACE FUNCTION public.registrar_devolucao(

@@ -41,10 +41,16 @@ export interface Movimentacao {
   movimentacao_origem_id: number | null;
   condicao_devolucao: CondicaoDevolucao | null;
   retornou_estoque: boolean | null;
+  lote_id: number | null;
   criado_em: string;
 }
 
 export type TipoComprovante = 'SAIDA' | 'EMPRESTIMO' | 'DEVOLUCAO';
+
+export interface ItemComprovante {
+  item_nome: string;
+  quantidade: number;
+}
 
 export interface DadosComprovante {
   id: number;
@@ -52,6 +58,7 @@ export interface DadosComprovante {
   criado_em: string;
   item_nome: string;
   quantidade: number;
+  itens?: ItemComprovante[];
   secretaria: string;
   recebedor: string;
   usuario_ti: string;
